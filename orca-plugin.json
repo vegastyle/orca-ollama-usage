@@ -1,0 +1,106 @@
+{
+  "manifestVersion": 2,
+  "id": "ollama-usage",
+  "name": "Ollama Cloud Usage",
+  "version": "0.1.0",
+  "description": "在 Orca 底部状态栏与侧边栏实时查看 Ollama Cloud 剩余额度、重置周期与 Token 用量统计。",
+  "author": {
+    "name": "wy3388",
+    "url": "https://github.com/wy3388"
+  },
+  "repository": "https://github.com/wy3388/orca-ollama-usage",
+  "license": "MIT",
+  "engines": {
+    "orca": ">=1.4.248"
+  },
+  "execution": "trusted-worker",
+  "pluginApi": 1,
+  "main": "src/worker.ts",
+  "contributes": {
+    "panels": [
+      {
+        "id": "ollama-usage",
+        "title": "Ollama Cloud 用量",
+        "icon": "cloud",
+        "entry": "src/panel.tsx",
+        "ui": "components"
+      }
+    ],
+    "statusBarItems": [
+      {
+        "id": "ollama-usage-status",
+        "text": "Ollama --",
+        "icon": "cloud",
+        "tone": "neutral",
+        "tooltip": "点击刷新 Ollama Cloud 剩余额度与用量",
+        "command": "ollama-usage.refresh"
+      }
+    ],
+    "commands": [
+      {
+        "id": "ollama-usage.refresh",
+        "title": "刷新 Ollama Cloud 用量"
+      },
+      {
+        "id": "ollama-usage.clearKey",
+        "title": "清除已保存的 Ollama API Key"
+      }
+    ],
+    "settings": [
+      {
+        "key": "refreshMinutes",
+        "title": "自动刷新间隔（分钟）",
+        "description": "后台轮询 Ollama Cloud 余额与用量的时间间隔。",
+        "type": "integer",
+        "default": 5,
+        "minimum": 1,
+        "maximum": 120
+      },
+      {
+        "key": "defaultRange",
+        "title": "默认用量统计周期",
+        "description": "面板默认拉取的 Ollama Cloud 用量时间窗口。",
+        "type": "string",
+        "default": "24h",
+        "enum": [
+          "24h",
+          "7d",
+          "30d"
+        ],
+        "enumLabels": [
+          "最近 24 小时",
+          "最近 7 天",
+          "最近 30 天"
+        ]
+      },
+      {
+        "key": "apiBaseUrl",
+        "title": "Ollama API 基础地址",
+        "description": "默认使用官方 https://ollama.com，如走自建反代可在此修改。",
+        "type": "string",
+        "default": "https://ollama.com",
+        "placeholder": "https://ollama.com"
+      },
+      {
+        "key": "warningThresholdPercent",
+        "title": "低额度告警阈值（%）",
+        "description": "剩余额度百分比低于该值时，底部状态栏切换为告警色。",
+        "type": "integer",
+        "default": 20,
+        "minimum": 1,
+        "maximum": 90
+      }
+    ]
+  },
+  "capabilities": [
+    {
+      "kind": "storage:own"
+    },
+    {
+      "kind": "secrets:own"
+    },
+    {
+      "kind": "settings:own"
+    }
+  ]
+}
