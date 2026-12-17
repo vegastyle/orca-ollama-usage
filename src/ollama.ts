@@ -1,7 +1,8 @@
 /**
- * Ollama Cloud 官方余额与用量 API 客户端及状态栏/界面格式化纯函数。
- * 所有网络调用支持依赖注入 `fetchFn`，方便在单元测试中零外网依赖地验证全部边界分支。
+ * Ollama Cloud balance & usage API client and pure formatting helpers for the status bar and panel.
+ * Network calls accept an injectable `fetchFn` so unit tests run offline without live network access.
  */
+import { getMessages, resolveLocale, type SupportedLocale } from './i18n'
 import type {
   BalanceData,
   OllamaUsageSnapshot,
@@ -10,13 +11,13 @@ import type {
   UsageRange
 } from './protocol'
 
-/** 默认的 Ollama Cloud 官方 API 基础地址。 */
+/** Default official Ollama Cloud API base URL. */
 export const DEFAULT_API_BASE_URL = 'https://ollama.com'
 
-/** 单次 HTTP 请求的默认超时时间（毫秒）。 */
+/** Default timeout per HTTP request in milliseconds. */
 const REQUEST_TIMEOUT_MS = 15_000
 
-/** 与全局 `fetch` 兼容的最小函数签名，便于测试注入桩实现。 */
+/** Minimal `fetch`-compatible signature for test stub injection. */
 export type FetchLike = (
   input: string,
   init?: {
@@ -32,21 +33,21 @@ export type FetchLike = (
   text(): Promise<string>
 }>
 
-/** 状态栏渲染所需的结构化参数。 */
+/** Structured parameters used to update Orca's bottom status bar item. */
 export interface StatusBarView {
-  /** 状态栏显示的精简文本。 */
+  /** Concise status bar label. */
   text: string
-  /** 状态栏语义色彩。 */
+  /** Semantic color tone. */
   tone: StatusTone
-  /** 鼠标悬停时展示的详细提示文案。 */
+  /** Detailed hover tooltip text. */
   tooltip: string
 }
 
 /**
- * 规范化用户配置的 API 基础地址，去除尾部斜杠并校验协议合法性。
+ * Normalize a user-configured API base URL, stripping trailing slashes and validating scheme.
  *
- * @param rawUrl 用户填写的原始地址，留空时回退到官方地址。
- * @returns 合法且不含尾部斜杠的基础 URL。
+ * @param rawUrl Raw user-configured URL; falls back to `DEFAULT_API_BASE_URL` if empty or invalid.
+ * @returns Normalized base URL without trailing slash.
  */
 export function normalizeBaseUrl(rawUrl: unknown): string {
   if (typeof rawUrl !== 'string' || rawUrl.trim().length === 0) {
@@ -60,10 +61,10 @@ export function normalizeBaseUrl(rawUrl: unknown): string {
 }
 
 /**
- * 校验并规范化时间范围参数，确保只接受 `24h` / `7d` / `30d`。
+ * Validate and normalize a usage time range (`24h` / `7d` / `30d`).
  *
- * @param rawRange 待校验的范围值。
- * @returns 合法的 `UsageRange`，非法时回退为 `24h`。
+ * @param rawRange Candidate range value.
+ * @returns Valid `UsageRange`, defaulting to `'24h'`.
  */
 export function normalizeUsageRange(rawRange: unknown): UsageRange {
   if (rawRange === '24h' || rawRange === '7d' || rawRange === '30d') {
@@ -73,10 +74,10 @@ export function normalizeUsageRange(rawRange: unknown): UsageRange {
 }
 
 /**
- * 将美元金额格式化为适合状态栏与面板阅读的字符串。
+ * Format a USD amount for display in the status bar and sidebar panel.
  *
- * @param amount 金额（USD）。
- * @returns 格式化后的金额文本（例如 `$72.50`、`$0.0172`）。
+ * @param amount Amount in USD.
+ * @returns Formatted currency string (e.g. `$72.50`, `$0.0172`).
  */
 export function formatUsd(amount: number | undefined | null): string {
   if (typeof amount !== 'number' || !Number.isFinite(amount)) {
@@ -90,10 +91,10 @@ export function formatUsd(amount: number | undefined | null): string {
 }
 
 /**
- * 将 Token 数量格式化为紧凑易读的单位（K / M / B）。
+ * Format token counts into compact K / M / B units.
  *
- * @param count Token 计数。
- * @returns 格式化字符串（例如 `106.0K`、`1.25M`）。
+ * @param count Token count.
+ * @returns Compact token string (e.g. `106.0K`, `1.25M`).
  */
 export function formatTokens(count: number | undefined | null): string {
   if (typeof count !== 'number' || !Number.isFinite(count) || count <= 0) {
@@ -112,11 +113,11 @@ export function formatTokens(count: number | undefined | null): string {
 }
 
 /**
- * 计算输入缓存命中率（百分比，0~100）。
+ * Compute input prompt cache hit rate percentage (0–100).
  *
- * @param inputTokens 标准输入 Token 数。
- * @param cachedTokens 缓存命中 Token 数。
- * @returns 百分比整数，总输入为 0 时返回 0。
+ * @param inputTokens Standard input tokens.
+ * @param cachedTokens Cached input tokens.
+ * @returns Rounded integer percentage, or `0` when total input is zero.
  */
 export function computeCacheHitRate(inputTokens: number, cachedTokens: number): number {
   const total = Math.max(0, inputTokens) + Math.max(0, cachedTokens)
@@ -127,13 +128,18 @@ export function computeCacheHitRate(inputTokens: number, cachedTokens: number): 
 }
 
 /**
- * 将 ISO 8601 重置时间格式化为剩余倒计时中文描述（如 `3小时25分钟后`）。
+ * Format an ISO 8601 reset timestamp as a localized relative countdown (e.g. `in 3h 25m` / `3小时25分钟后`).
  *
- * @param isoTime 目标重置时间的 ISO 字符串。
- * @param nowMs 当前时间戳（毫秒），默认取 `Date.now()`。
- * @returns 易读的剩余时间文案；解析失败返回空字符串。
+ * @param isoTime Target reset ISO timestamp.
+ * @param nowMs Current timestamp in milliseconds (defaults to `Date.now()`).
+ * @param locale Display locale (`'en'` or `'zh'`, defaults to `'en'`).
+ * @returns Human-readable time remaining, or `''` if `isoTime` cannot be parsed.
  */
-export function formatTimeUntil(isoTime: string | undefined, nowMs = Date.now()): string {
+export function formatTimeUntil(
+  isoTime: string | undefined,
+  nowMs = Date.now(),
+  locale: SupportedLocale = 'en'
+): string {
   if (!isoTime) {
     return ''
   }
@@ -141,28 +147,29 @@ export function formatTimeUntil(isoTime: string | undefined, nowMs = Date.now())
   if (!Number.isFinite(targetMs)) {
     return ''
   }
+  const msg = getMessages(locale)
   const diffMin = Math.max(0, Math.round((targetMs - nowMs) / 60_000))
   if (diffMin <= 0) {
-    return '即将重置'
+    return msg.resettingSoon
   }
   const days = Math.floor(diffMin / (60 * 24))
   const hours = Math.floor((diffMin % (60 * 24)) / 60)
   const mins = diffMin % 60
   if (days > 0) {
-    return hours > 0 ? `${days}天${hours}小时后` : `${days}天后`
+    return hours > 0 ? msg.timeDaysHours(days, hours) : msg.timeDays(days)
   }
   if (hours > 0) {
-    return mins > 0 ? `${hours}小时${mins}分钟后` : `${hours}小时后`
+    return mins > 0 ? msg.timeHoursMinutes(hours, mins) : msg.timeHours(hours)
   }
-  return `${mins}分钟后`
+  return msg.timeMinutes(mins)
 }
 
 /**
- * 将 ISO 时间格式化为简洁的本地月-日 时:分文本，便于在分片列表中展示。
+ * Format an ISO timestamp into a compact local `MM-DD HH:mm` (or `MM-DD` for daily buckets) label.
  *
- * @param isoTime ISO 8601 字符串。
- * @param granularity 分片粒度（`day` 时仅显示日期）。
- * @returns 本地时间简写。
+ * @param isoTime ISO 8601 string.
+ * @param granularity Bucket granularity (`'day'` omits time).
+ * @returns Compact local timestamp label.
  */
 export function formatBucketLabel(isoTime: string, granularity?: string): string {
   const date = new Date(isoTime)
@@ -178,27 +185,31 @@ export function formatBucketLabel(isoTime: string, granularity?: string): string
 }
 
 /**
- * 执行带鉴权头与超时控制的 JSON GET 请求。
+ * Perform an authenticated JSON `GET` request with timeout and external abort propagation.
  *
- * @param url 完整请求地址。
- * @param apiKey Ollama Cloud API Key。
- * @param signal 可选外部中止信号。
- * @param fetchFn 可注入的 fetch 实现。
- * @returns 解析后的 JSON 对象。
+ * @param url Full endpoint URL.
+ * @param apiKey Ollama Cloud API key.
+ * @param signal Optional external abort signal.
+ * @param fetchFn Injectable `fetch` implementation.
+ * @param locale Locale for error messages.
+ * @returns Parsed JSON payload.
  */
 async function requestOllamaJson(
   url: string,
   apiKey: string,
   signal?: AbortSignal,
-  fetchFn: FetchLike = fetch as unknown as FetchLike
+  fetchFn: FetchLike = fetch as unknown as FetchLike,
+  locale: SupportedLocale = 'en'
 ): Promise<unknown> {
-  // 使用独立的 AbortController 合并超时与外部取消信号，兼容跨 VM 上下文的 AbortSignal
+  const msg = getMessages(locale)
+  // Merge timeout and external cancellation via a dedicated AbortController for cross-VM compatibility
   const controller = new AbortController()
   const timer = setTimeout(() => {
-    controller.abort(new Error('请求 Ollama API 超时'))
+    controller.abort(new Error(msg.errTimeout))
   }, REQUEST_TIMEOUT_MS)
-  if (typeof timer.unref === 'function') {
-    timer.unref()
+  const maybeTimer = timer as unknown as { unref?: () => void }
+  if (typeof maybeTimer.unref === 'function') {
+    maybeTimer.unref()
   }
 
   const onExternalAbort = () => {
@@ -232,14 +243,12 @@ async function requestOllamaJson(
         detail = ''
       }
       if (response.status === 401 || response.status === 403) {
-        throw new Error(`API Key 无效或无权限（HTTP ${response.status}），请检查 Ollama API Key`)
+        throw new Error(msg.errAuth(response.status))
       }
       if (response.status === 429) {
-        throw new Error('请求过于频繁（HTTP 429），请稍后刷新')
+        throw new Error(msg.errRateLimit)
       }
-      throw new Error(
-        `Ollama API 返回异常（HTTP ${response.status}${detail ? `: ${detail}` : ''}）`
-      )
+      throw new Error(msg.errHttp(response.status, detail))
     }
 
     return response.json()
@@ -252,55 +261,65 @@ async function requestOllamaJson(
 }
 
 /**
- * 拉取 Ollama Cloud 当前账户余额与套餐剩余额度（`GET /api/balance`）。
+ * Fetch current account balance and remaining subscription quota (`GET /api/balance`).
  *
- * @param baseUrl API 基础地址。
- * @param apiKey Ollama API Key。
- * @param signal 可选取消信号。
- * @param fetchFn 可注入的 fetch 实现。
- * @returns 标准化的余额与配额对象。
+ * @param baseUrl API base URL.
+ * @param apiKey Ollama API key.
+ * @param signal Optional abort signal.
+ * @param fetchFn Injectable `fetch` implementation.
+ * @param locale Locale for error messages.
+ * @returns Parsed balance data.
  */
 export async function fetchOllamaBalance(
   baseUrl: string,
   apiKey: string,
   signal?: AbortSignal,
-  fetchFn?: FetchLike
+  fetchFn?: FetchLike,
+  locale: SupportedLocale = 'en'
 ): Promise<BalanceData> {
   const url = `${normalizeBaseUrl(baseUrl)}/api/balance`
-  const raw = (await requestOllamaJson(url, apiKey, signal, fetchFn)) as Record<string, unknown>
+  const raw = (await requestOllamaJson(url, apiKey, signal, fetchFn, locale)) as Record<
+    string,
+    unknown
+  >
   if (!raw || typeof raw !== 'object') {
-    throw new Error('Ollama /api/balance 返回格式无效')
+    throw new Error(getMessages(locale).errInvalidBalanceFormat)
   }
   return raw as BalanceData
 }
 
 /**
- * 拉取指定时间窗口内的 Ollama Cloud 用量汇总与分片明细（`GET /api/usage?range=...`）。
+ * Fetch aggregated usage totals and time buckets (`GET /api/usage?range=...`).
  *
- * @param baseUrl API 基础地址。
- * @param apiKey Ollama API Key。
- * @param range 统计周期（`24h` / `7d` / `30d`）。
- * @param signal 可选取消信号。
- * @param fetchFn 可注入的 fetch 实现。
- * @returns 标准化的用量对象。
+ * @param baseUrl API base URL.
+ * @param apiKey Ollama API key.
+ * @param range Time range (`24h` / `7d` / `30d`).
+ * @param signal Optional abort signal.
+ * @param fetchFn Injectable `fetch` implementation.
+ * @param locale Locale for error messages.
+ * @returns Normalized usage data.
  */
 export async function fetchOllamaUsage(
   baseUrl: string,
   apiKey: string,
   range: UsageRange,
   signal?: AbortSignal,
-  fetchFn?: FetchLike
+  fetchFn?: FetchLike,
+  locale: SupportedLocale = 'en'
 ): Promise<UsageData> {
   const safeRange = normalizeUsageRange(range)
   const url = `${normalizeBaseUrl(baseUrl)}/api/usage?range=${encodeURIComponent(safeRange)}`
-  const raw = (await requestOllamaJson(url, apiKey, signal, fetchFn)) as Record<string, unknown>
+  const raw = (await requestOllamaJson(url, apiKey, signal, fetchFn, locale)) as Record<
+    string,
+    unknown
+  >
   if (!raw || typeof raw !== 'object') {
-    throw new Error('Ollama /api/usage 返回格式无效')
+    throw new Error(getMessages(locale).errInvalidUsageFormat)
   }
 
-  const totalsRaw = (raw.totals && typeof raw.totals === 'object'
-    ? raw.totals
-    : {}) as Record<string, unknown>
+  const totalsRaw = (
+    raw.totals && typeof raw.totals === 'object' ? raw.totals : {}
+  ) as Record<string, unknown>
   const bucketsRaw = Array.isArray(raw.buckets) ? raw.buckets : []
 
   return {
@@ -332,11 +351,11 @@ export async function fetchOllamaUsage(
 }
 
 /**
- * 根据剩余额度百分比与用户告警阈值，计算状态栏语义色。
+ * Determine semantic tone based on remaining quota percentage and warning threshold.
  *
- * @param remainingPercent 剩余百分比（0~100）。
- * @param warningThreshold 告警阈值（例如 20）。
- * @returns 语义色级别。
+ * @param remainingPercent Remaining percentage (0–100).
+ * @param warningThreshold Warning threshold percentage (e.g. `20`).
+ * @returns Semantic tone.
  */
 export function pickQuotaTone(remainingPercent: number, warningThreshold: number): StatusTone {
   const safeThreshold = Math.max(1, Math.min(90, warningThreshold))
@@ -350,34 +369,39 @@ export function pickQuotaTone(remainingPercent: number, warningThreshold: number
 }
 
 /**
- * 根据当前完整快照生成 Orca 底部状态栏的文案、色彩和悬停提示。
- * 同时兼容新版金额额度池、旧版 session/weekly 百分比套餐以及纯充值账户。
+ * Build status bar text, tone, and tooltip from the current snapshot.
+ * Supports credit-pool subscriptions, legacy session/weekly percentage plans, and pay-as-you-go balances.
  *
- * @param snapshot 当前插件缓存的完整快照。
- * @param warningThresholdPercent 低额度告警阈值（%）。
- * @param nowMs 当前时间戳（毫秒），便于单元测试固定时间。
- * @returns 状态栏渲染参数。
+ * @param snapshot Current cached snapshot.
+ * @param warningThresholdPercent Low-quota warning threshold (%).
+ * @param nowMs Current timestamp in milliseconds.
+ * @param locale Optional display locale override; defaults to resolving `snapshot.language` (`'en'` fallback).
+ * @returns Status bar rendering view.
  */
 export function computeStatusBarView(
   snapshot: OllamaUsageSnapshot,
   warningThresholdPercent = 20,
-  nowMs = Date.now()
+  nowMs = Date.now(),
+  locale?: SupportedLocale
 ): StatusBarView {
-  // 1. 未配置 API Key 时给出温和引导提示
+  const effectiveLocale = locale ?? resolveLocale(snapshot.language, 'en')
+  const msg = getMessages(effectiveLocale)
+
+  // 1. Guide user when no API key is configured
   if (!snapshot.hasKey) {
     return {
-      text: 'Ollama 未配置 Key',
+      text: msg.statusNoKeyText,
       tone: 'warning',
-      tooltip: '打开右侧「Ollama Cloud 用量」面板填写 API Key，或配置环境变量 OLLAMA_API_KEY'
+      tooltip: msg.statusNoKeyTooltip
     }
   }
 
-  // 2. 拉取失败且无旧数据时展示异常状态
+  // 2. Show error state when fetch failed without any cached balance
   if (snapshot.error && !snapshot.balance) {
     return {
-      text: 'Ollama 拉取失败',
+      text: msg.statusFetchFailedText,
       tone: 'danger',
-      tooltip: `${snapshot.error}（点击重试）`
+      tooltip: msg.statusFetchFailedTooltip(snapshot.error)
     }
   }
 
@@ -385,7 +409,7 @@ export function computeStatusBarView(
   const included = balance?.included
   const purchasedUsd = balance?.purchased?.balance_usd ?? 0
 
-  // 3. 新版套餐：按赠送金额池计算剩余百分比与金额
+  // 3. Credit-pool subscription plan
   if (
     included &&
     typeof included.balance_usd === 'number' &&
@@ -397,47 +421,47 @@ export function computeStatusBarView(
       Math.min(100, Math.round((included.balance_usd / included.allowance_usd) * 100))
     )
     const extra = purchasedUsd > 0 ? ` +${formatUsd(purchasedUsd)}` : ''
-    const resetHint = formatTimeUntil(included.period?.until, nowMs)
-    const usageLine = snapshot.usage
-      ? `\n${snapshot.range} 消费 ${formatUsd(snapshot.usage.totals.usage_usd)} · ${snapshot.usage.totals.request_count} 次请求`
-      : ''
-    const errLine = snapshot.error ? `\n最近刷新失败：${snapshot.error}` : ''
+    const resetHint = formatTimeUntil(included.period?.until, nowMs, effectiveLocale)
     return {
       text: `Ollama ${pct}% (${formatUsd(included.balance_usd)}${extra})`,
       tone: snapshot.error ? 'warning' : pickQuotaTone(pct, warningThresholdPercent),
-      tooltip:
-        `Ollama Cloud 剩余 ${formatUsd(included.balance_usd)} / ${formatUsd(included.allowance_usd)}（${pct}%）` +
-        (purchasedUsd > 0 ? `，充值余额 ${formatUsd(purchasedUsd)}` : '') +
-        (resetHint ? `\n周期重置：${resetHint}` : '') +
-        usageLine +
-        errLine +
-        '\n点击刷新最新用量'
+      tooltip: msg.statusCreditTooltip({
+        balanceUsd: formatUsd(included.balance_usd),
+        allowanceUsd: formatUsd(included.allowance_usd),
+        pct,
+        purchasedUsd: purchasedUsd > 0 ? formatUsd(purchasedUsd) : undefined,
+        resetHint: resetHint || undefined,
+        range: snapshot.usage ? snapshot.range : undefined,
+        usageUsd: snapshot.usage ? formatUsd(snapshot.usage.totals.usage_usd) : undefined,
+        requestCount: snapshot.usage?.totals.request_count,
+        error: snapshot.error
+      })
     }
   }
 
-  // 4. 旧版套餐：按 session / weekly 剩余百分比展示（与底部 Antigravity 风格一致）
+  // 4. Legacy session / weekly percentage windows
   if (included && (included.session || included.weekly)) {
     const parts: string[] = []
     const percents: number[] = []
     if (included.session) {
       const sp = Math.round(included.session.remaining_percent)
-      parts.push(`5h ${sp}%`)
+      parts.push(msg.statusLegacySessionPart(sp))
       percents.push(sp)
     }
     if (included.weekly) {
       const wp = Math.round(included.weekly.remaining_percent)
-      parts.push(`周 ${wp}%`)
+      parts.push(msg.statusLegacyWeeklyPart(wp))
       percents.push(wp)
     }
     const minPct = percents.length > 0 ? Math.min(...percents) : 100
-    const resetSession = formatTimeUntil(included.session?.resets_at, nowMs)
-    const resetWeekly = formatTimeUntil(included.weekly?.resets_at, nowMs)
-    const tooltipLines = [`Ollama Cloud 剩余额度：${parts.join(' · ')}`]
-    if (resetSession) tooltipLines.push(`会话重置：${resetSession}`)
-    if (resetWeekly) tooltipLines.push(`周额度重置：${resetWeekly}`)
-    if (purchasedUsd > 0) tooltipLines.push(`充值余额：${formatUsd(purchasedUsd)}`)
-    if (snapshot.error) tooltipLines.push(`最近刷新失败：${snapshot.error}`)
-    tooltipLines.push('点击刷新最新用量')
+    const resetSession = formatTimeUntil(included.session?.resets_at, nowMs, effectiveLocale)
+    const resetWeekly = formatTimeUntil(included.weekly?.resets_at, nowMs, effectiveLocale)
+    const tooltipLines = [msg.statusLegacyTooltipHeader(parts.join(' · '))]
+    if (resetSession) tooltipLines.push(msg.statusLegacySessionReset(resetSession))
+    if (resetWeekly) tooltipLines.push(msg.statusLegacyWeeklyReset(resetWeekly))
+    if (purchasedUsd > 0) tooltipLines.push(msg.statusLegacyPurchased(formatUsd(purchasedUsd)))
+    if (snapshot.error) tooltipLines.push(msg.statusLastRefreshFailed(snapshot.error))
+    tooltipLines.push(msg.statusClickToRefresh)
 
     return {
       text: `Ollama ${parts.join(' · ')}`,
@@ -446,19 +470,19 @@ export function computeStatusBarView(
     }
   }
 
-  // 5. 仅有额外充值余额的按量账户
+  // 5. Pay-as-you-go account with purchased balance only
   if (purchasedUsd > 0) {
     return {
       text: `Ollama ${formatUsd(purchasedUsd)}`,
       tone: snapshot.error ? 'warning' : 'accent',
-      tooltip: `Ollama Cloud 充值余额：${formatUsd(purchasedUsd)}\n点击刷新最新用量`
+      tooltip: msg.statusPaygTooltip(formatUsd(purchasedUsd))
     }
   }
 
-  // 6. 已配置 Key 但尚未完成首次拉取
+  // 6. Key configured, initial sync in progress
   return {
-    text: 'Ollama 同步中…',
+    text: msg.statusSyncingText,
     tone: 'neutral',
-    tooltip: '正在获取 Ollama Cloud 余额与用量，点击可立即刷新'
+    tooltip: msg.statusSyncingTooltip
   }
 }

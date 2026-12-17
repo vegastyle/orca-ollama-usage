@@ -1,5 +1,5 @@
 /**
- * 侧边栏组件面板交互单元测试：验证未配置态、保存 Key、刷新与周期切换渲染。
+ * Sidebar components panel unit tests covering English & Chinese locales, API key management, and range switching.
  */
 import { assert, mockHost, mount, test } from 'orca/testing'
 import * as panel from './panel'
@@ -38,7 +38,7 @@ const SAMPLE_SNAPSHOT: OllamaUsageSnapshot = {
   error: null
 }
 
-test('面板正确渲染未配置态并在保存 API Key 后展示余额与用量', async () => {
+function createPanelHost() {
   let current: OllamaUsageSnapshot = {
     range: '24h',
     hasKey: false,
@@ -49,7 +49,7 @@ test('面板正确渲染未配置态并在保存 API Key 后展示余额与用�
     error: null
   }
 
-  const host = mockHost({
+  return mockHost({
     requests: {
       'usage.get': () => current,
       'usage.refresh': (input) => {
@@ -75,8 +75,33 @@ test('面板正确渲染未配置态并在保存 API Key 后展示余额与用�
       }
     }
   })
+}
 
-  const view = await mount(panel, { host })
+test('panel renders English UI by default (en-US) and updates on API key save and range switch', async () => {
+  const host = createPanelHost()
+  const view = await mount(panel, { host, locale: 'en-US' })
+
+  assert.ok(view.find({ label: 'Ollama API Key Not Configured' }))
+
+  await view.type({ label: 'Ollama API Key' }, 'my-secret-key')
+  await view.press({ text: 'Save & Refresh' })
+
+  assert.ok(view.find({ text: '73% left' }))
+  assert.ok(view.find({ text: '$72.50 / $100.00' }))
+  assert.ok(view.find({ text: '15 requests' }))
+
+  await view.select({ label: 'Usage range' }, '7d')
+  assert.ok(view.find({ label: 'Usage Breakdown (7d)' }))
+
+  assert.deepEqual(view.errors, [])
+  assert.deepEqual(view.refusals, [])
+  await view.unmount()
+})
+
+test('panel renders Simplified Chinese UI when Orca locale is zh-CN or language setting is zh', async () => {
+  const host = createPanelHost()
+  const view = await mount(panel, { host, locale: 'zh-CN' })
+
   assert.ok(view.find({ label: '尚未配置 Ollama API Key' }))
 
   await view.type({ label: 'Ollama API Key' }, 'my-secret-key')
@@ -86,9 +111,13 @@ test('面板正确渲染未配置态并在保存 API Key 后展示余额与用�
   assert.ok(view.find({ text: '$72.50 / $100.00' }))
   assert.ok(view.find({ text: '15 次' }))
 
-  // 切换周期到 7d
   await view.select({ label: '统计周期' }, '7d')
   assert.ok(view.find({ label: '用量明细（7d）' }))
+
+  // Broadcast explicit English language setting override from worker
+  await view.post('usage.updated', { ...SAMPLE_SNAPSHOT, range: '7d', language: 'en' })
+  assert.ok(view.find({ label: 'Usage Breakdown (7d)' }))
+  assert.ok(view.find({ text: '73% left' }))
 
   assert.deepEqual(view.errors, [])
   assert.deepEqual(view.refusals, [])

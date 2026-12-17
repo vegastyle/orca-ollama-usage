@@ -1,65 +1,69 @@
-# Ollama Cloud Usage — Orca 插件
+# Ollama Cloud Usage — Orca Plugin
 
-在 **Orca IDE** 底部状态栏和右侧边栏实时查看 **Ollama Cloud** 的剩余额度、账单/配额重置周期以及 `24h` / `7d` / `30d` 的请求与 Token 用量统计。
+[English](./README.md) | [简体中文](./README.zh-CN.md)
 
-## 核心特性
+View real-time **Ollama Cloud** remaining quota, billing/window reset timers, and `24h` / `7d` / `30d` request & token usage statistics directly in **Orca IDE**'s bottom status bar and right sidebar.
 
-- **底部状态栏常驻显示**：实时展示剩余额度百分比与金额（兼容新版月度额度池、旧版 `5h / 周` 百分比窗口以及纯按量充值账户），低于阈值自动切换告警色；点击即可手动刷新。
-- **侧边栏可视化面板**：
-  - 剩余额度进度条与周期重置倒计时；
-  - `24h` / `7d` / `30d` 消费金额、请求次数、输入 / 缓存命中率 / 输出 Token 汇总及最近活跃时段明细；
-  - 内置加密 API Key 管理（使用 Orca 原生 `secrets:own` 加密存储，绝不明文落盘）。
-- **零外部依赖、原生风格**：基于 Orca `worker-panel`（TypeScript + TSX 语义组件），自动跟随 Orca 浅色/深色主题。
+## Features
 
-## 安装方式
+- **Persistent Status Bar Indicator**: Displays remaining quota percentage and USD balance in real time (supports monthly credit-pool plans, legacy `5h / weekly` percentage windows, and pay-as-you-go balances). Automatically switches to a warning/danger tone below your configured threshold; click anytime to refresh.
+- **Visual Sidebar Panel**:
+  - Remaining quota progress bars and reset countdowns;
+  - `24h` / `7d` / `30d` spend, request counts, input / prompt-cache hit rate / output token totals, and recent active bucket breakdowns;
+  - Built-in encrypted API key management powered by Orca's native `secrets:own` store (never written to plaintext config files).
+- **Bilingual UI (English & Simplified Chinese)**: Automatically follows Orca's UI language (`env.locale`) out of the box, with an optional `Language` setting override (`Auto` / `English` / `简体中文`).
+- **Zero External Dependencies & Native Styling**: Built on Orca `worker-panel` (TypeScript + declarative TSX components), adapting automatically to Orca light and dark themes.
 
-### 方式一：通过 GitHub 仓库直接安装（推荐）
+## Installation
+
+### Option 1: Install from GitHub (Recommended)
 
 ```bash
 orca plugin install wy3388/orca-ollama-usage
 ```
 
-> 首次安装运行代码的插件时，Orca 会列出所需权限（`storage:own`、`secrets:own`、`settings:own`）并输出带 `--approve <fingerprint>` 的确认命令，核对无误后执行确认即可。
+> When installing a code-executing plugin for the first time, Orca lists the requested capabilities (`storage:own`, `secrets:own`, `settings:own`) and prints a confirmation command with `--approve <fingerprint>`. Review and run that command to approve.
 
-### 方式二：本地文件夹加载（开发调试）
+### Option 2: Load a Local Folder (Development)
 
 ```bash
 orca plugin dev load /path/to/orca-ollama-usage
 ```
 
-## 配置 Ollama API Key
+## Configure Ollama API Key
 
-支持以下两种方式（任选其一，插件加密存储优先）：
+Either method is supported (encrypted plugin storage takes priority):
 
-1. **在插件面板里填写（推荐）**：打开右侧 **Ollama Cloud 用量** 面板，粘贴从 [ollama.com/settings/keys](https://ollama.com/settings/keys) 创建的 API Key，点击 **保存并刷新**（通过 Orca 本地加密密钥库安全保存）。
-2. **通过环境变量提供**：在启动 Orca 的环境中配置 `OLLAMA_API_KEY`。
+1. **Enter in the Sidebar Panel (Recommended)**: Open the **Ollama Cloud Usage** panel in the right sidebar, paste an API key from [ollama.com/settings/keys](https://ollama.com/settings/keys), and click **Save & Refresh** (stored securely in Orca's encrypted secret store).
+2. **Environment Variable**: Set `OLLAMA_API_KEY` in the environment used to launch Orca.
 
-## 可用设置项（Orca 设置 → 插件 → Ollama Cloud Usage）
+## Settings (`Orca Settings → Plugins → Ollama Cloud Usage`)
 
-| 设置项 | 默认值 | 说明 |
+| Setting | Default | Description |
 | :--- | :--- | :--- |
-| 自动刷新间隔（分钟） | `5` | 后台定时轮询 Ollama Cloud 接口的周期（`1~120` 分钟） |
-| 默认用量统计周期 | `24h` | 可选 `24h` / `7d` / `30d` |
-| Ollama API 基础地址 | `https://ollama.com` | 可自定义为自建反代地址 |
-| 低额度告警阈值（%） | `20` | 剩余额度低于该值时状态栏切换为告警色 |
+| Language | `auto` | Display language (`auto` follows Orca UI, `en` for English, `zh` for Simplified Chinese) |
+| Auto-refresh Interval (minutes) | `5` | Background polling interval for Ollama Cloud endpoints (`1–120` min) |
+| Default Usage Range | `24h` | Default time window (`24h` / `7d` / `30d`) |
+| Ollama API Base URL | `https://ollama.com` | Customize if routing through a self-hosted reverse proxy |
+| Low Quota Warning Threshold (%) | `20` | Switch status bar to warning tone when remaining quota falls below this percentage |
 
-## 本地开发与验证
+## Local Development & Verification
 
 ```bash
-# 校验 manifest 与主机 API 调用
+# Validate manifest and host API usage
 orca plugin validate . --json
 
-# 运行单元测试（Worker + 面板）
+# Run unit tests (worker + panel)
 orca plugin test . --json
 
-# 多场景渲染自检
+# Run multi-scenario offline render checks
 orca plugin check . --json
 ```
 
-## 隐私与安全
+## Privacy & Security
 
-- API Key 仅保存在 Orca 加密密钥库中，或从本机环境变量读取，不会写入明文配置或日志；
-- 仅向用户配置的 Ollama API 地址（默认 `https://ollama.com`）发起只读 `GET /api/balance` 与 `GET /api/usage` 请求。
+- Your API key is stored only in Orca's encrypted secret store or read from `OLLAMA_API_KEY`, and is never written to plaintext configs or logs;
+- Only read-only `GET /api/balance` and `GET /api/usage` requests are sent to your configured Ollama API base URL (default `https://ollama.com`).
 
 ## License
 

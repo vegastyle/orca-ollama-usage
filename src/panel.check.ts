@@ -1,5 +1,5 @@
 /**
- * `orca plugin check` 场景定义：在无外网环境下校验面板在各核心业务状态下的渲染正确性。
+ * `orca plugin check` scenarios: verify panel rendering offline across key business states and locales.
  */
 import { defineCheck } from 'orca/testing'
 
@@ -100,5 +100,10 @@ export default defineCheck({
   legacyPlan: {
     secrets: { ollamaApiKey: 'demo-key-not-used-because-cached' },
     storage: { snapshot: legacySnapshot }
+  },
+  creditPlanZh: {
+    settings: { language: 'zh' },
+    secrets: { ollamaApiKey: 'demo-key-not-used-because-cached' },
+    storage: { snapshot: creditSnapshot }
   }
 })

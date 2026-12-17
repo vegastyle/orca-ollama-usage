@@ -1,6 +1,7 @@
 /**
- * Ollama Cloud Usage 侧边栏组件面板。
- * 使用 Orca 原生语义组件构建，自动适配浅色/深色主题；所有网络请求与加密密钥管理均委托给后台 worker 执行。
+ * Ollama Cloud Usage sidebar components panel.
+ * Built with native Orca semantic components (light/dark adaptive) and localized in English & Chinese.
+ * Network calls and encrypted secret storage are delegated to the background worker.
  */
 import {
   atom,
@@ -8,6 +9,7 @@ import {
   Button,
   Card,
   EmptyState,
+  env,
   Heading,
   Input,
   Link,
@@ -26,6 +28,7 @@ import {
   Text,
   type PanelContext
 } from 'orca'
+import { getMessages, resolveLocale, type Messages, type SupportedLocale } from './i18n'
 import {
   computeCacheHitRate,
   formatBucketLabel,
@@ -37,58 +40,89 @@ import {
 } from './ollama'
 import type { KeySource, OllamaUsageSnapshot, UsageRange } from './protocol'
 
-/** 时间范围下拉选项列表。 */
-const RANGE_OPTIONS: readonly { value: UsageRange; label: string }[] = [
-  { value: '24h', label: '最近 24 小时' },
-  { value: '7d', label: '最近 7 天' },
-  { value: '30d', label: '最近 30 天' }
-]
+/** Structured feedback state for key save/clear actions so notices adapt if locale changes. */
+type KeyNoticeState =
+  | { kind: 'empty' }
+  | { kind: 'saved' }
+  | { kind: 'verifyFailed'; error: string }
+  | { kind: 'cleared' }
+  | { kind: 'error'; message: string }
 
-/** 最新同步到的余额与用量快照。 */
+/** Latest balance and usage snapshot synchronized from the worker. */
 const snapshotAtom = atom<OllamaUsageSnapshot | null>('snapshot', null)
 
-/** 用户当前选择查看的统计周期（跨面板重启持久化）。 */
+/** Currently selected usage time window (persisted across panel restarts). */
 const selectedRangeAtom = atom<UsageRange>('selectedRange', '24h', { persist: 'plugin' })
 
-/** 是否正在向后台 worker 请求刷新。 */
+/** Whether a worker request is in flight. */
 const loadingAtom = atom<boolean>('loading', false)
 
-/** API Key 输入框草稿值（仅存内存，不持久化）。 */
+/** In-memory API key input draft (never persisted). */
 const keyDraftAtom = atom<string>('')
 
-/** API Key 保存/清除过程中的提交状态与局部反馈。 */
+/** API key submission state and localized feedback notice. */
 const savingKeyAtom = atom<boolean>(false)
-const keyNoticeAtom = atom<string | null>(null)
+const keyNoticeAtom = atom<KeyNoticeState | null>(null)
 
 /**
- * 将 Key 来源枚举转换为易懂的中文标签与徽章语义色。
- *
- * @param source Key 来源类型。
- * @returns 中文标签与语义色。
+ * Build localized usage range options for the range selector.
  */
-function describeKeySource(source: KeySource): { label: string; tone: 'success' | 'accent' | 'warning' } {
-  if (source === 'secret') {
-    return { label: '已通过 Orca 加密保存', tone: 'success' }
-  }
-  if (source === 'env') {
-    return { label: '已读取环境变量 OLLAMA_API_KEY', tone: 'accent' }
-  }
-  return { label: '未配置 Key', tone: 'warning' }
+function getRangeOptions(msg: Messages): readonly { value: UsageRange; label: string }[] {
+  return [
+    { value: '24h', label: msg.range24h },
+    { value: '7d', label: msg.range7d },
+    { value: '30d', label: msg.range30d }
+  ]
 }
 
 /**
- * 向后台 worker 拉取当前周期的缓存或最新快照。
- *
- * @param forceRefresh 为 true 时强制向 Ollama Cloud 发起实时请求。
- * @param rangeOverride 指定统计周期，未传则使用当前选中周期。
+ * Map a `KeySource` enum value to a localized badge label and semantic tone.
+ */
+function describeKeySource(
+  source: KeySource,
+  msg: Messages
+): { label: string; tone: 'success' | 'accent' | 'warning' } {
+  if (source === 'secret') {
+    return { label: msg.keySourceSecret, tone: 'success' }
+  }
+  if (source === 'env') {
+    return { label: msg.keySourceEnv, tone: 'accent' }
+  }
+  return { label: msg.keySourceNone, tone: 'warning' }
+}
+
+/**
+ * Render a `KeyNoticeState` using the active message catalog.
+ */
+function formatKeyNotice(notice: KeyNoticeState | null, msg: Messages): string | null {
+  if (!notice) {
+    return null
+  }
+  switch (notice.kind) {
+    case 'empty':
+      return msg.noticePasteKeyFirst
+    case 'saved':
+      return msg.noticeSavedAndVerified
+    case 'verifyFailed':
+      return msg.noticeSavedButVerifyFailed(notice.error)
+    case 'cleared':
+      return msg.noticeClearedKey
+    case 'error':
+      return notice.message
+  }
+}
+
+/**
+ * Request the cached or fresh usage snapshot for the selected range from the worker.
  */
 async function loadUsage(forceRefresh: boolean, rangeOverride?: UsageRange): Promise<void> {
   const targetRange = rangeOverride ?? read(selectedRangeAtom)
   set(loadingAtom, true)
   try {
+    const payload = { range: targetRange, locale: env.locale }
     const next = forceRefresh
-      ? await plugin.request('usage.refresh', { range: targetRange })
-      : await plugin.request('usage.get', { range: targetRange })
+      ? await plugin.request('usage.refresh', payload)
+      : await plugin.request('usage.get', payload)
     set(snapshotAtom, next)
     set(selectedRangeAtom, next.range)
   } catch (err) {
@@ -98,6 +132,7 @@ async function loadUsage(forceRefresh: boolean, rangeOverride?: UsageRange): Pro
       range: targetRange,
       hasKey: prev?.hasKey ?? false,
       keySource: prev?.keySource ?? 'none',
+      language: prev?.language,
       balance: prev?.balance ?? null,
       usage: prev?.usage ?? null,
       updatedAt: prev?.updatedAt ?? null,
@@ -109,9 +144,7 @@ async function loadUsage(forceRefresh: boolean, rangeOverride?: UsageRange): Pro
 }
 
 /**
- * 切换统计周期并立即向 worker 请求对应周期的用量明细。
- *
- * @param nextValue 下拉框选中的周期字符串。
+ * Handle range dropdown selection changes and fetch usage for the new range.
  */
 function handleRangeChange(nextValue: string): Promise<void> {
   const nextRange = normalizeUsageRange(nextValue)
@@ -120,50 +153,57 @@ function handleRangeChange(nextValue: string): Promise<void> {
 }
 
 /**
- * 将输入框中的 API Key 提交给 worker 写入 Orca 加密密钥库并立即测试拉取。
+ * Save the API key draft to Orca's encrypted secret store via the worker and verify immediately.
  */
 async function handleSaveKey(): Promise<void> {
   const draft = read(keyDraftAtom).trim()
   if (!draft) {
-    set(keyNoticeAtom, '请先粘贴你的 Ollama Cloud API Key')
+    set(keyNoticeAtom, { kind: 'empty' })
     return
   }
   set(savingKeyAtom, true)
   set(keyNoticeAtom, null)
   try {
-    const next = await plugin.request('key.save', { apiKey: draft })
+    const next = await plugin.request('key.save', { apiKey: draft, locale: env.locale })
     set(snapshotAtom, next)
     set(keyDraftAtom, '')
-    set(keyNoticeAtom, next.error ? `Key 已加密保存，但校验拉取失败：${next.error}` : 'API Key 已加密保存并校验通过')
+    set(
+      keyNoticeAtom,
+      next.error ? { kind: 'verifyFailed', error: next.error } : { kind: 'saved' }
+    )
   } catch (err) {
-    set(keyNoticeAtom, err instanceof Error ? err.message : String(err))
+    set(keyNoticeAtom, {
+      kind: 'error',
+      message: err instanceof Error ? err.message : String(err)
+    })
   } finally {
     set(savingKeyAtom, false)
   }
 }
 
 /**
- * 清除保存在 Orca 加密密钥库中的 API Key。
+ * Clear the saved API key from Orca's encrypted secret store.
  */
 async function handleClearKey(): Promise<void> {
   set(savingKeyAtom, true)
   set(keyNoticeAtom, null)
   try {
-    const next = await plugin.request('key.clear')
+    const next = await plugin.request('key.clear', { locale: env.locale })
     set(snapshotAtom, next)
     set(keyDraftAtom, '')
-    set(keyNoticeAtom, '已清除加密保存的 API Key')
+    set(keyNoticeAtom, { kind: 'cleared' })
   } catch (err) {
-    set(keyNoticeAtom, err instanceof Error ? err.message : String(err))
+    set(keyNoticeAtom, {
+      kind: 'error',
+      message: err instanceof Error ? err.message : String(err)
+    })
   } finally {
     set(savingKeyAtom, false)
   }
 }
 
 /**
- * 面板初始化钩子：订阅 worker 的实时更新广播并触发首次数据加载。
- *
- * @param ctx Orca 注入的面板生命周期上下文。
+ * Panel lifecycle setup hook: subscribe to worker broadcasts and load initial data.
  */
 export function setup(ctx: PanelContext): void {
   ctx.subscriptions.push(
@@ -175,15 +215,21 @@ export function setup(ctx: PanelContext): void {
 }
 
 /**
- * 渲染余额与套餐额度卡片（同时兼容新版金额池、旧版 5h/周百分比窗口与纯充值余额）。
- *
- * @param props 包含当前完整快照。
+ * Render subscription quota / account balance card across credit-pool, legacy window, and PAYG plans.
  */
-function QuotaCard({ snapshot }: { snapshot: OllamaUsageSnapshot }) {
+function QuotaCard({
+  snapshot,
+  locale,
+  msg
+}: {
+  snapshot: OllamaUsageSnapshot
+  locale: SupportedLocale
+  msg: Messages
+}) {
   const included = snapshot.balance?.included
   const purchasedUsd = snapshot.balance?.purchased?.balance_usd ?? 0
 
-  // 情况 1：新版月度/周期赠送金额池
+  // Case 1: Monthly / periodic credit-pool subscription
   if (
     included &&
     typeof included.balance_usd === 'number' &&
@@ -195,25 +241,25 @@ function QuotaCard({ snapshot }: { snapshot: OllamaUsageSnapshot }) {
       Math.min(100, Math.round((included.balance_usd / included.allowance_usd) * 100))
     )
     const tone = pickQuotaTone(remainingPct, 20)
-    const resetHint = formatTimeUntil(included.period?.until)
+    const resetHint = formatTimeUntil(included.period?.until, Date.now(), locale)
 
     return (
       <Card
-        title="套餐剩余额度"
-        description={resetHint ? `当前周期重置：${resetHint}` : 'Ollama Cloud 订阅包含额度'}
+        title={msg.quotaCardTitle}
+        description={resetHint ? msg.quotaResetDesc(resetHint) : msg.quotaIncludedDesc}
       >
         <Stack gap="sm">
           <Row justify="between" align="center">
             <Text weight="semibold" size="md">
               {`${formatUsd(included.balance_usd)} / ${formatUsd(included.allowance_usd)}`}
             </Text>
-            <Badge tone={tone}>{`剩余 ${remainingPct}%`}</Badge>
+            <Badge tone={tone}>{msg.quotaRemainingBadge(remainingPct)}</Badge>
           </Row>
-          <Progress label="套餐剩余额度" labelHidden value={remainingPct} />
+          <Progress label={msg.quotaCardTitle} labelHidden value={remainingPct} />
           {purchasedUsd > 0 ? (
             <Row justify="between" align="center">
               <Text muted size="xs">
-                额外充值余额
+                {msg.quotaExtraPurchased}
               </Text>
               <Badge tone="accent">{formatUsd(purchasedUsd)}</Badge>
             </Row>
@@ -223,29 +269,31 @@ function QuotaCard({ snapshot }: { snapshot: OllamaUsageSnapshot }) {
     )
   }
 
-  // 情况 2：旧版 5h 会话 + 每周百分比配额窗口
+  // Case 2: Legacy 5h session + weekly percentage quota windows
   if (included && (included.session || included.weekly)) {
     return (
-      <Card title="套餐剩余额度" description="Ollama Cloud 会话与周额度窗口">
+      <Card title={msg.quotaCardTitle} description={msg.quotaWindowsDesc}>
         <Stack gap="sm">
           {included.session ? (
             <Stack gap="xs">
               <Row justify="between" align="center">
                 <Text weight="medium" size="sm">
-                  短期会话额度
+                  {msg.quotaSessionLabel}
                 </Text>
                 <Badge tone={pickQuotaTone(included.session.remaining_percent, 20)}>
-                  剩余 {Math.round(included.session.remaining_percent)}%
+                  {msg.quotaRemainingBadge(Math.round(included.session.remaining_percent))}
                 </Badge>
               </Row>
               <Progress
-                label="短期会话额度"
+                label={msg.quotaSessionLabel}
                 labelHidden
                 value={Math.max(0, Math.min(100, Math.round(included.session.remaining_percent)))}
               />
               {included.session.resets_at ? (
                 <Text muted size="xs">
-                  重置倒计时：{formatTimeUntil(included.session.resets_at)}
+                  {msg.quotaResetCountdown(
+                    formatTimeUntil(included.session.resets_at, Date.now(), locale)
+                  )}
                 </Text>
               ) : null}
             </Stack>
@@ -255,20 +303,22 @@ function QuotaCard({ snapshot }: { snapshot: OllamaUsageSnapshot }) {
             <Stack gap="xs">
               <Row justify="between" align="center">
                 <Text weight="medium" size="sm">
-                  每周总额度
+                  {msg.quotaWeeklyLabel}
                 </Text>
                 <Badge tone={pickQuotaTone(included.weekly.remaining_percent, 20)}>
-                  剩余 {Math.round(included.weekly.remaining_percent)}%
+                  {msg.quotaRemainingBadge(Math.round(included.weekly.remaining_percent))}
                 </Badge>
               </Row>
               <Progress
-                label="每周总额度"
+                label={msg.quotaWeeklyLabel}
                 labelHidden
                 value={Math.max(0, Math.min(100, Math.round(included.weekly.remaining_percent)))}
               />
               {included.weekly.resets_at ? (
                 <Text muted size="xs">
-                  重置倒计时：{formatTimeUntil(included.weekly.resets_at)}
+                  {msg.quotaResetCountdown(
+                    formatTimeUntil(included.weekly.resets_at, Date.now(), locale)
+                  )}
                 </Text>
               ) : null}
             </Stack>
@@ -277,7 +327,7 @@ function QuotaCard({ snapshot }: { snapshot: OllamaUsageSnapshot }) {
           {purchasedUsd > 0 ? (
             <Row justify="between" align="center">
               <Text muted size="xs">
-                额外充值余额
+                {msg.quotaExtraPurchased}
               </Text>
               <Badge tone="accent">{formatUsd(purchasedUsd)}</Badge>
             </Row>
@@ -287,15 +337,15 @@ function QuotaCard({ snapshot }: { snapshot: OllamaUsageSnapshot }) {
     )
   }
 
-  // 情况 3：纯按量充值账户
+  // Case 3: Pay-as-you-go purchased balance only
   if (purchasedUsd > 0) {
     return (
-      <Card title="账户余额" description="Ollama Cloud 按量充值余额">
+      <Card title={msg.accountBalanceTitle} description={msg.accountBalanceDesc}>
         <Row justify="between" align="center">
           <Text weight="semibold" size="md">
             {formatUsd(purchasedUsd)}
           </Text>
-          <Badge tone="accent">按量余额</Badge>
+          <Badge tone="accent">{msg.paygBadge}</Badge>
         </Row>
       </Card>
     )
@@ -305,27 +355,31 @@ function QuotaCard({ snapshot }: { snapshot: OllamaUsageSnapshot }) {
 }
 
 /**
- * 渲染指定统计周期内的请求次数、花费、Token 消耗及最近活跃时间分片列表。
- *
- * @param props 包含当前完整快照。
+ * Render request count, spend, token usage, and recent active buckets for the selected range.
  */
-function UsageBreakdownCard({ snapshot }: { snapshot: OllamaUsageSnapshot }) {
+function UsageBreakdownCard({
+  snapshot,
+  msg
+}: {
+  snapshot: OllamaUsageSnapshot
+  msg: Messages
+}) {
   const usage = snapshot.usage
   if (!usage) {
     return null
   }
   const { totals, buckets, granularity } = usage
   const cacheHitRate = computeCacheHitRate(totals.input_tokens, totals.cached_input_tokens)
-  // 优先展示最新且有流量的 8 个时间分片（倒序排列，最新在最上）
+  // Show up to 8 most recent active buckets (newest first)
   const activeBuckets = buckets.filter((b) => b.request_count > 0 || b.usage_usd > 0)
   const displayBuckets = (activeBuckets.length > 0 ? activeBuckets : buckets).slice(-8).reverse()
 
   return (
-    <Card title={`用量明细（${snapshot.range}）`} description="推理请求、消费与 Token 统计">
+    <Card title={msg.usageCardTitle(snapshot.range)} description={msg.usageCardDesc}>
       <Stack gap="sm">
         <Row justify="between" align="center">
           <Text muted size="xs">
-            消费金额
+            {msg.usageSpendLabel}
           </Text>
           <Text weight="semibold" size="sm">
             {formatUsd(totals.usage_usd)}
@@ -333,19 +387,23 @@ function UsageBreakdownCard({ snapshot }: { snapshot: OllamaUsageSnapshot }) {
         </Row>
         <Row justify="between" align="center">
           <Text muted size="xs">
-            总请求次数
+            {msg.usageRequestsLabel}
           </Text>
           <Text weight="medium" size="sm">
-            {`${totals.request_count} 次`}
+            {msg.usageRequestsValue(totals.request_count)}
           </Text>
         </Row>
         <Row justify="between" align="center">
           <Text muted size="xs">
-            输入 / 缓存 / 输出 Token
+            {msg.usageTokensLabel}
           </Text>
           <Text size="xs">
-            {formatTokens(totals.input_tokens)} / {formatTokens(totals.cached_input_tokens)}（{cacheHitRate}%） /{' '}
-            {formatTokens(totals.output_tokens)}
+            {msg.usageTokensValue(
+              formatTokens(totals.input_tokens),
+              formatTokens(totals.cached_input_tokens),
+              cacheHitRate,
+              formatTokens(totals.output_tokens)
+            )}
           </Text>
         </Row>
 
@@ -353,16 +411,20 @@ function UsageBreakdownCard({ snapshot }: { snapshot: OllamaUsageSnapshot }) {
           <Stack gap="xs">
             <Separator />
             <Text muted size="xs">
-              最近时段明细
+              {msg.usageRecentBucketsLabel}
             </Text>
-            <List label="最近时段明细">
+            <List label={msg.usageRecentBucketsLabel}>
               {displayBuckets.map((bucket) => {
                 const label = formatBucketLabel(bucket.from, granularity)
-                const desc = `${bucket.request_count} 次 · 输入 ${formatTokens(bucket.input_tokens)} / 输出 ${formatTokens(bucket.output_tokens)}`
+                const desc = msg.usageBucketDesc(
+                  bucket.request_count,
+                  formatTokens(bucket.input_tokens),
+                  formatTokens(bucket.output_tokens)
+                )
                 return (
                   <ListItem
                     key={bucket.from}
-                    title={bucket.partial ? `${label}（进行中）` : label}
+                    title={bucket.partial ? msg.usageBucketInProgress(label) : label}
                     description={desc}
                     icon="bar-chart-3"
                   >
@@ -381,7 +443,7 @@ function UsageBreakdownCard({ snapshot }: { snapshot: OllamaUsageSnapshot }) {
 }
 
 /**
- * 面板主组件。
+ * Main sidebar panel component.
  */
 export default function OllamaUsagePanel() {
   const snapshot = read(snapshotAtom)
@@ -389,15 +451,18 @@ export default function OllamaUsagePanel() {
   const loading = read(loadingAtom)
   const keyDraft = read(keyDraftAtom)
   const savingKey = read(savingKeyAtom)
-  const keyNotice = read(keyNoticeAtom)
+  const keyNoticeState = read(keyNoticeAtom)
 
-  const keyInfo = describeKeySource(snapshot?.keySource ?? 'none')
+  const locale = resolveLocale(snapshot?.language, env.locale)
+  const msg = getMessages(locale)
+  const keyInfo = describeKeySource(snapshot?.keySource ?? 'none', msg)
+  const keyNotice = formatKeyNotice(keyNoticeState, msg)
 
   return (
     <Stack gap="md">
-      {/* 顶部标题与刷新操作栏 */}
+      {/* Header & manual refresh action */}
       <Row justify="between" align="center">
-        <Heading level={2}>Ollama Cloud 用量</Heading>
+        <Heading level={2}>{msg.panelHeading}</Heading>
         <Button
           size="sm"
           icon="refresh"
@@ -405,77 +470,76 @@ export default function OllamaUsagePanel() {
           disabled={loading}
           onPress={() => loadUsage(true)}
         >
-          {loading ? '刷新中…' : '刷新'}
+          {loading ? msg.refreshingButton : msg.refreshButton}
         </Button>
       </Row>
 
-      {/* 周期切换与官方账单外链 */}
+      {/* Range selector & API keys link */}
       <Row justify="between" align="center" gap="sm">
         <Select
-          label="统计周期"
+          label={msg.rangeSelectLabel}
           labelHidden
           value={range}
-          options={RANGE_OPTIONS}
+          options={getRangeOptions(msg)}
           disabled={loading}
           onChange={handleRangeChange}
         />
-        <Link href="https://ollama.com/settings/keys">获取 API Key</Link>
+        <Link href="https://ollama.com/settings/keys">{msg.getApiKeyLink}</Link>
       </Row>
 
-      {/* 首次加载占位 */}
+      {/* Initial loading indicator */}
       {!snapshot && loading ? (
         <Row gap="xs" align="center">
-          <Spinner label="正在获取 Ollama Cloud 用量" />
+          <Spinner label={msg.loadingSpinnerLabel} />
           <Text muted size="xs">
-            正在同步 Ollama Cloud 额度…
+            {msg.loadingText}
           </Text>
         </Row>
       ) : null}
 
-      {/* 错误提示卡片 */}
+      {/* Error banner */}
       {snapshot?.error ? (
-        <Card title="刷新异常">
+        <Card title={msg.errorCardTitle}>
           <Text tone="danger" size="xs">
             {snapshot.error}
           </Text>
         </Card>
       ) : null}
 
-      {/* 未配置 Key 引导，或已配置后的额度 + 用量明细 */}
+      {/* Onboarding empty state or quota + usage breakdown */}
       {snapshot && !snapshot.hasKey ? (
-        <EmptyState
-          icon="cloud"
-          title="尚未配置 Ollama API Key"
-          description="在下方粘贴你的 Ollama Cloud API Key（通过 Orca 加密保存），或在系统环境中设置 OLLAMA_API_KEY 即可在底部状态栏实时查看剩余额度。"
-        />
+        <EmptyState icon="cloud" title={msg.emptyTitle} description={msg.emptyDescription} />
       ) : null}
 
-      {snapshot && snapshot.hasKey ? <QuotaCard snapshot={snapshot} /> : null}
-      {snapshot && snapshot.hasKey ? <UsageBreakdownCard snapshot={snapshot} /> : null}
+      {snapshot && snapshot.hasKey ? (
+        <QuotaCard snapshot={snapshot} locale={locale} msg={msg} />
+      ) : null}
+      {snapshot && snapshot.hasKey ? <UsageBreakdownCard snapshot={snapshot} msg={msg} /> : null}
 
-      {/* 最近更新时间提示 */}
+      {/* Last updated timestamp */}
       {snapshot?.updatedAt ? (
         <Text muted size="xs">
-          最近更新：<RelativeTime at={snapshot.updatedAt} />
+          {msg.lastUpdatedPrefix}
+          <RelativeTime at={snapshot.updatedAt} />
         </Text>
       ) : null}
 
       <Separator />
 
-      {/* 加密 API Key 配置区 */}
-      <Card title="API Key 配置" description="使用 Orca 本地加密存储，绝不明文写入配置文件">
+      {/* Encrypted API key management */}
+      <Card title={msg.apiKeyCardTitle} description={msg.apiKeyCardDesc}>
         <Stack gap="sm">
           <Row justify="between" align="center">
             <Text muted size="xs">
-              当前状态
+              {msg.apiKeyStatusLabel}
             </Text>
             <Badge tone={keyInfo.tone}>{keyInfo.label}</Badge>
           </Row>
 
           <Input
-            label="Ollama API Key"
+            label={msg.apiKeyInputLabel}
             type="password"
-            placeholder="粘贴你的 Ollama Cloud API Key"
+            placeholder={msg.apiKeyInputPlaceholder}
             value={keyDraft}
             disabled={savingKey}
             onChange={(value) => set(keyDraftAtom, value)}
@@ -483,13 +547,8 @@ export default function OllamaUsagePanel() {
           />
 
           <Row gap="xs">
-            <Button
-              size="sm"
-              tone="accent"
-              disabled={savingKey}
-              onPress={handleSaveKey}
-            >
-              {savingKey ? '校验中…' : '保存并刷新'}
+            <Button size="sm" tone="accent" disabled={savingKey} onPress={handleSaveKey}>
+              {savingKey ? msg.verifyingButton : msg.saveAndRefreshButton}
             </Button>
             {snapshot?.keySource === 'secret' ? (
               <Button
@@ -499,7 +558,7 @@ export default function OllamaUsagePanel() {
                 disabled={savingKey}
                 onPress={handleClearKey}
               >
-                清除 Key
+                {msg.clearKeyButton}
               </Button>
             ) : null}
           </Row>

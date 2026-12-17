@@ -1,156 +1,162 @@
 /**
- * 面板（panel）与后台工作线程（worker）之间的共享协议与类型定义。
- * 所有请求名与推送事件均通过 declaration merging 挂载到 `orca` 模块，提供端到端类型校验。
+ * Shared protocol and type definitions between the sidebar panel and background worker.
+ * Request and event contracts are attached to `orca` via declaration merging for end-to-end type safety.
  */
+import type { LanguagePreference } from './i18n'
 
-/** 支持的 Ollama Cloud 用量统计周期。 */
+export type { LanguagePreference, SupportedLocale } from './i18n'
+
+/** Supported Ollama Cloud usage aggregation windows. */
 export type UsageRange = '24h' | '7d' | '30d'
 
-/** 当前生效的 API Key 来源类型。 */
+/** Active API key source. */
 export type KeySource = 'secret' | 'env' | 'none'
 
-/** Orca 语义色彩级别，与状态栏和徽章保持一致。 */
+/** Orca semantic tone levels shared by status bar items and badges. */
 export type StatusTone = 'neutral' | 'accent' | 'success' | 'warning' | 'danger'
 
-/** 标准订阅周期起止时间（ISO 8601 UTC 字符串）。 */
+/** Standard subscription billing period (ISO 8601 UTC strings). */
 export interface BillingPeriod {
-  /** 当前周期开始时间（含）。 */
+  /** Period start timestamp (inclusive). */
   from: string
-  /** 当前周期结束/重置时间（不含）。 */
+  /** Period end / reset timestamp (exclusive). */
   until: string
 }
 
-/** 旧版套餐按百分比计费的窗口配额信息。 */
+/** Legacy percentage-based quota window details. */
 export interface LegacyQuotaWindow {
-  /** 剩余额度百分比（0~100）。 */
+  /** Remaining quota percentage (0–100). */
   remaining_percent: number
-  /** 配额重置时间（ISO 8601 字符串）。 */
+  /** Quota reset timestamp (ISO 8601 string). */
   resets_at?: string
 }
 
-/** `GET /api/balance` 返回的包含额度区块（兼容新版金额池与旧版百分比窗口）。 */
+/** Included subscription balance section returned by `GET /api/balance`. */
 export interface IncludedBalance {
-  /** 新版套餐：当前周期剩余可用金额（USD）。 */
+  /** Credit-pool plan: remaining included balance in current period (USD). */
   balance_usd?: number
-  /** 新版套餐：当前周期总赠送额度（USD）。 */
+  /** Credit-pool plan: total included allowance in current period (USD). */
   allowance_usd?: number
-  /** 新版套餐：账单重置周期。 */
+  /** Credit-pool plan: billing reset period. */
   period?: BillingPeriod
-  /** 旧版套餐：短期会话窗口配额。 */
+  /** Legacy plan: short session quota window. */
   session?: LegacyQuotaWindow
-  /** 旧版套餐：每周窗口配额。 */
+  /** Legacy plan: weekly quota window. */
   weekly?: LegacyQuotaWindow
 }
 
-/** `GET /api/balance` 返回的额外充值余额区块。 */
+/** Extra purchased balance section returned by `GET /api/balance`. */
 export interface PurchasedBalance {
-  /** 未过期的额外充值余额（USD）。 */
+  /** Non-expired extra purchased balance (USD). */
   balance_usd?: number
 }
 
-/** Ollama Cloud `/api/balance` 完整响应结构。 */
+/** Complete `GET /api/balance` response payload from Ollama Cloud. */
 export interface BalanceData {
-  /** 订阅套餐包含额度。 */
+  /** Included subscription quota. */
   included?: IncludedBalance
-  /** 额外充值额度。 */
+  /** Extra purchased balance. */
   purchased?: PurchasedBalance
 }
 
-/** Ollama Cloud `/api/usage` 聚合汇总指标。 */
+/** Aggregated totals returned by `GET /api/usage`. */
 export interface UsageTotals {
-  /** 请求总次数。 */
+  /** Total inference request count. */
   request_count: number
-  /** 费用总计（USD）。 */
+  /** Total usage spend (USD). */
   usage_usd: number
-  /** 标准输入 Token 总数。 */
+  /** Standard input token count. */
   input_tokens: number
-  /** 命中缓存的输入 Token 总数。 */
+  /** Cached input token count. */
   cached_input_tokens: number
-  /** 输出 Token 总数。 */
+  /** Output token count. */
   output_tokens: number
 }
 
-/** Ollama Cloud `/api/usage` 单个时间分片（按小时或按天）明细。 */
+/** Single time bucket (hourly or daily) returned by `GET /api/usage`. */
 export interface UsageBucket {
-  /** 分片起始时间（ISO 8601）。 */
+  /** Bucket start timestamp (ISO 8601). */
   from: string
-  /** 分片结束时间（ISO 8601）。 */
+  /** Bucket end timestamp (ISO 8601). */
   until: string
-  /** 是否为当前尚未结束的活跃分片。 */
+  /** True if this bucket is still in progress. */
   partial?: boolean
-  /** 分片内请求次数。 */
+  /** Request count within the bucket. */
   request_count: number
-  /** 分片内费用（USD）。 */
+  /** Usage spend within the bucket (USD). */
   usage_usd: number
-  /** 分片内输入 Token 数。 */
+  /** Input tokens within the bucket. */
   input_tokens: number
-  /** 分片内缓存命中输入 Token 数。 */
+  /** Cached input tokens within the bucket. */
   cached_input_tokens: number
-  /** 分片内输出 Token 数。 */
+  /** Output tokens within the bucket. */
   output_tokens: number
 }
 
-/** Ollama Cloud `/api/usage` 完整响应结构。 */
+/** Complete `GET /api/usage` response payload from Ollama Cloud. */
 export interface UsageData {
-  /** 查询的时间范围。 */
+  /** Queried time range. */
   range: UsageRange
-  /** 数据作用域（如 self）。 */
+  /** Data scope (e.g. `self`). */
   scope?: string
-  /** 聚合粒度（hour / day）。 */
+  /** Aggregation granularity (`hour` / `day`). */
   granularity?: string
-  /** 统计窗口起始时间。 */
+  /** Window start timestamp. */
   from?: string
-  /** 统计窗口结束时间。 */
+  /** Window end timestamp. */
   until?: string
-  /** 窗口内总计指标。 */
+  /** Window aggregated totals. */
   totals: UsageTotals
-  /** 按时间排序的分片列表。 */
+  /** Chronological bucket list. */
   buckets: UsageBucket[]
 }
 
-/** 插件缓存并在面板与状态栏之间同步的完整快照。 */
+/** Cached snapshot synchronized between the worker, status bar, and sidebar panel. */
 export interface OllamaUsageSnapshot {
-  /** 当前展示或查询的时间范围。 */
+  /** Active usage range. */
   range: UsageRange
-  /** 当前是否有可用 API Key。 */
+  /** Whether an API key is currently available. */
   hasKey: boolean
-  /** 当前生效的 Key 来源（绝不向前端回传明文 Key）。 */
+  /** Source of the active key (never exposes the plaintext key to the UI). */
   keySource: KeySource
-  /** 余额与配额详情（未拉取或无 Key 时为 null）。 */
+  /** Configured plugin language preference (`auto` | `en` | `zh`). */
+  language?: LanguagePreference
+  /** Balance and quota details (`null` when unconfigured or not yet fetched). */
   balance: BalanceData | null
-  /** 指定时间范围的用量详情（未拉取或无 Key 时为 null）。 */
+  /** Usage breakdown for `range` (`null` when unconfigured or not yet fetched). */
   usage: UsageData | null
-  /** 最近一次成功拉取的时间戳（毫秒）。 */
+  /** Last successful fetch timestamp in milliseconds. */
   updatedAt: number | null
-  /** 最近一次拉取失败的友好错误提示（成功时为 null）。 */
+  /** User-facing error message from the last fetch attempt (`null` on success). */
   error: string | null
 }
 
 declare module 'orca' {
   interface PluginRequests {
-    /** 获取当前快照（无缓存且存在 Key 时会自动触发一次拉取）。 */
+    /** Return the current snapshot (triggers an initial fetch when uncached and a key exists). */
     'usage.get': {
-      input?: { range?: UsageRange }
+      input: { range?: UsageRange; locale?: string } | undefined
       output: OllamaUsageSnapshot
     }
-    /** 强制立即向 Ollama Cloud 拉取最新余额与用量。 */
+    /** Force an immediate balance and usage refresh from Ollama Cloud. */
     'usage.refresh': {
-      input?: { range?: UsageRange }
+      input: { range?: UsageRange; locale?: string } | undefined
       output: OllamaUsageSnapshot
     }
-    /** 将 API Key 写入 Orca 加密密钥库并立即测试拉取。 */
+    /** Save an API key to Orca's encrypted secret store and immediately verify by fetching. */
     'key.save': {
-      input: { apiKey: string }
+      input: { apiKey: string; locale?: string }
       output: OllamaUsageSnapshot
     }
-    /** 清除 Orca 加密密钥库中的 API Key 并更新状态。 */
+    /** Delete the API key from Orca's encrypted secret store and update state. */
     'key.clear': {
+      input: { locale?: string } | undefined
       output: OllamaUsageSnapshot
     }
   }
 
   interface PluginPanelEvents {
-    /** 后台轮询、命令刷新或 Key 变更完成后广播最新快照给所有打开的面板。 */
+    /** Broadcast to open panels after background polling, command refresh, settings, or key changes. */
     'usage.updated': OllamaUsageSnapshot
   }
 }

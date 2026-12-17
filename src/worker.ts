@@ -1,9 +1,16 @@
 /**
- * Ollama Cloud Usage 插件后台 Worker。
- * 负责安全读取 API Key、定时轮询 Ollama Cloud 官方接口、持久化快照、
- * 实时更新 Orca 底部状态栏，并响应侧边栏面板与命令面板的交互请求。
+ * Ollama Cloud Usage background worker.
+ * Securely resolves the API key, polls official Ollama Cloud endpoints, caches snapshots,
+ * updates Orca's bottom status bar, and handles sidebar panel and command palette requests.
  */
 import type { OrcaWorkerApi } from 'orca/worker'
+import {
+  getMessages,
+  normalizeLanguagePreference,
+  resolveLocale,
+  type LanguagePreference,
+  type SupportedLocale
+} from './i18n'
 import {
   computeStatusBarView,
   DEFAULT_API_BASE_URL,
@@ -15,63 +22,129 @@ import {
 } from './ollama'
 import type { KeySource, OllamaUsageSnapshot, UsageRange } from './protocol'
 
-/** 加密密钥库中保存 Ollama API Key 的键名。 */
+/** Secret key name in Orca's encrypted secret store. */
 export const SECRET_KEY_NAME = 'ollamaApiKey'
 
-/** 持久化最新快照的 Storage 键名。 */
+/** Storage key name for persisting the latest usage snapshot. */
 export const STORAGE_SNAPSHOT_KEY = 'snapshot'
 
-/** 状态栏贡献项 ID（需与 orca-plugin.json 保持一致）。 */
+/** Storage key name for caching Orca's UI locale reported by the sidebar panel. */
+export const STORAGE_UI_LOCALE_KEY = 'uiLocale'
+
+/** Status bar contribution ID (must match `orca-plugin.json`). */
 const STATUS_BAR_ID = 'ollama-usage-status'
 
-/** 运行时可注入的外部依赖（仅测试使用，生产环境默认走系统 fetch 与 process.env）。 */
+/** Injectable runtime dependencies for offline unit testing. */
 export interface WorkerRuntimeDeps {
-  /** 自定义 HTTP 请求函数。 */
+  /** Custom HTTP fetch function. */
   fetchFn?: FetchLike
-  /** 自定义读取环境变量函数。 */
+  /** Custom environment variable reader for `OLLAMA_API_KEY`. */
   getEnvKey?: () => string | undefined
+  /** Custom fallback locale reader when no panel UI locale has been reported yet. */
+  getSystemLocale?: () => string | undefined
 }
 
-/** 内部读取到的插件配置结构。 */
+/** Normalized plugin settings read from Orca. */
 interface ResolvedSettings {
+  language: LanguagePreference
   refreshMinutes: number
   defaultRange: UsageRange
   apiBaseUrl: string
   warningThresholdPercent: number
 }
 
-/** 模块级定时器与依赖引用，确保 deactivate 时彻底清理资源。 */
+/** Module-level timer and injected dependency references cleaned up on `deactivate`. */
 let pollTimer: ReturnType<typeof setInterval> | null = null
 let activeDeps: WorkerRuntimeDeps = {}
 
 /**
- * 为单元测试注入自定义运行时依赖（不传则恢复默认生产行为）。
+ * Override runtime dependencies for unit testing (pass nothing to restore production defaults).
  *
- * @param deps 测试注入依赖。
+ * @param deps Test dependency overrides.
  */
 export function setWorkerRuntimeDeps(deps: WorkerRuntimeDeps = {}): void {
   activeDeps = deps
 }
 
 /**
- * 构造空快照（用于首次启动或清除 Key 后的初始状态）。
+ * Safely read a host environment variable without requiring `@types/node` in `tsconfig.json`.
+ */
+function readEnvVar(name: string): string | undefined {
+  const proc = (globalThis as { process?: { env?: Record<string, string | undefined> } }).process
+  return proc?.env?.[name]
+}
+
+/**
+ * Detect host system locale as a fallback before any panel reports `env.locale`.
+ */
+function detectSystemLocale(): string | undefined {
+  if (activeDeps.getSystemLocale) {
+    return activeDeps.getSystemLocale()
+  }
+  const envLocale = readEnvVar('LC_ALL') || readEnvVar('LC_MESSAGES') || readEnvVar('LANG')
+  if (typeof envLocale === 'string' && envLocale.trim().length > 0) {
+    return envLocale.trim()
+  }
+  try {
+    return Intl.DateTimeFormat().resolvedOptions().locale
+  } catch {
+    return undefined
+  }
+}
+
+/**
+ * Resolve the effective worker/status-bar locale and optionally persist a newly reported UI locale.
  *
- * @param range 当前统计周期。
- * @param hasKey 是否有可用 API Key。
- * @param keySource 当前 Key 来源。
- * @param error 可选错误信息。
- * @returns 初始化快照对象。
+ * @param orca Worker host API.
+ * @param languageSetting Configured `language` preference (`auto` | `en` | `zh`).
+ * @param reportedUiLocale Optional `env.locale` sent by the panel.
+ * @returns Effective `'en'` or `'zh'` locale.
+ */
+async function resolveWorkerLocale(
+  orca: OrcaWorkerApi,
+  languageSetting: LanguagePreference,
+  reportedUiLocale?: string
+): Promise<SupportedLocale> {
+  const cleanedUiLocale =
+    typeof reportedUiLocale === 'string' && reportedUiLocale.trim().length > 0
+      ? reportedUiLocale.trim()
+      : undefined
+
+  if (cleanedUiLocale) {
+    await orca.storage.set(STORAGE_UI_LOCALE_KEY, cleanedUiLocale)
+  }
+
+  if (languageSetting === 'en' || languageSetting === 'zh') {
+    return languageSetting
+  }
+
+  if (cleanedUiLocale) {
+    return resolveLocale('auto', cleanedUiLocale)
+  }
+
+  const storedLocale = await orca.storage.get(STORAGE_UI_LOCALE_KEY)
+  if (typeof storedLocale === 'string' && storedLocale.trim().length > 0) {
+    return resolveLocale('auto', storedLocale)
+  }
+
+  return resolveLocale('auto', detectSystemLocale())
+}
+
+/**
+ * Create an empty initial snapshot (used on cold start or after clearing the API key).
  */
 function createEmptySnapshot(
   range: UsageRange,
   hasKey: boolean,
   keySource: KeySource,
+  language: LanguagePreference = 'auto',
   error: string | null = null
 ): OllamaUsageSnapshot {
   return {
     range,
     hasKey,
     keySource,
+    language,
     balance: null,
     usage: null,
     updatedAt: null,
@@ -80,10 +153,7 @@ function createEmptySnapshot(
 }
 
 /**
- * 从 Orca 设置中读取并规范化全部插件配置项。
- *
- * @param orca Worker 宿主 API。
- * @returns 带安全默认值与边界校验的配置对象。
+ * Read and normalize all plugin settings from Orca.
  */
 async function readSettings(orca: OrcaWorkerApi): Promise<ResolvedSettings> {
   const all = await orca.settings.get()
@@ -97,6 +167,7 @@ async function readSettings(orca: OrcaWorkerApi): Promise<ResolvedSettings> {
     : 20
 
   return {
+    language: normalizeLanguagePreference(all.language),
     refreshMinutes,
     defaultRange: normalizeUsageRange(all.defaultRange),
     apiBaseUrl: normalizeBaseUrl(all.apiBaseUrl ?? DEFAULT_API_BASE_URL),
@@ -105,10 +176,7 @@ async function readSettings(orca: OrcaWorkerApi): Promise<ResolvedSettings> {
 }
 
 /**
- * 按优先级解析当前可用的 Ollama API Key（加密密钥库优先，其次环境变量 `OLLAMA_API_KEY`）。
- *
- * @param orca Worker 宿主 API。
- * @returns Key 内容及其来源标识（若未配置则 `apiKey` 为 null）。
+ * Resolve the active Ollama API key (encrypted secret store takes priority over `OLLAMA_API_KEY`).
  */
 async function resolveApiKey(
   orca: OrcaWorkerApi
@@ -118,7 +186,7 @@ async function resolveApiKey(
     return { apiKey: secretKey.trim(), keySource: 'secret' }
   }
 
-  const envKey = activeDeps.getEnvKey ? activeDeps.getEnvKey() : process.env.OLLAMA_API_KEY
+  const envKey = activeDeps.getEnvKey ? activeDeps.getEnvKey() : readEnvVar('OLLAMA_API_KEY')
   if (typeof envKey === 'string' && envKey.trim().length > 0) {
     return { apiKey: envKey.trim(), keySource: 'env' }
   }
@@ -127,10 +195,7 @@ async function resolveApiKey(
 }
 
 /**
- * 从插件存储读取已缓存的快照，并做基本结构校验。
- *
- * @param orca Worker 宿主 API。
- * @returns 缓存快照或 null。
+ * Read and validate the cached snapshot from plugin storage.
  */
 async function readStoredSnapshot(orca: OrcaWorkerApi): Promise<OllamaUsageSnapshot | null> {
   const stored = await orca.storage.get(STORAGE_SNAPSHOT_KEY)
@@ -145,28 +210,22 @@ async function readStoredSnapshot(orca: OrcaWorkerApi): Promise<OllamaUsageSnaps
 }
 
 /**
- * 将快照转换为不含 `undefined` 键的纯 JSON 对象，确保 `orca.storage.set` 严格校验通过。
- *
- * @param snapshot 待持久化的快照。
- * @returns 纯 JSON 对象。
+ * Strip `undefined` keys so `orca.storage.set` accepts strict plain JSON objects.
  */
 function toPlainJson(snapshot: OllamaUsageSnapshot): Record<string, unknown> {
   return JSON.parse(JSON.stringify(snapshot)) as Record<string, unknown>
 }
 
 /**
- * 将最新快照同步到底部状态栏与所有已打开的侧边栏面板。
- *
- * @param orca Worker 宿主 API。
- * @param snapshot 最新快照。
- * @param warningThresholdPercent 低额度告警阈值。
+ * Publish the latest snapshot to Orca's status bar and broadcast it to open sidebar panels.
  */
 async function publishSnapshot(
   orca: OrcaWorkerApi,
   snapshot: OllamaUsageSnapshot,
-  warningThresholdPercent: number
+  warningThresholdPercent: number,
+  locale: SupportedLocale
 ): Promise<void> {
-  const statusBar = computeStatusBarView(snapshot, warningThresholdPercent)
+  const statusBar = computeStatusBarView(snapshot, warningThresholdPercent, Date.now(), locale)
   try {
     await orca.host.call('statusBar.update', {
       id: STATUS_BAR_ID,
@@ -176,55 +235,53 @@ async function publishSnapshot(
       visible: true
     })
   } catch (err) {
-    // 某些测试或旧宿主可能不支持 statusBar.update，记录日志但不阻断面板返回
+    // Older hosts or isolated mocks may not implement statusBar.update; log without blocking panel responses
     orca.log(`statusBar.update skipped: ${err instanceof Error ? err.message : String(err)}`)
   }
   orca.panels.post('usage.updated', snapshot)
 }
 
 /**
- * 执行一次完整的 Ollama Cloud 余额与用量刷新，持久化快照并广播到 UI。
- * 若发生网络或鉴权失败，保留上一次成功的 balance/usage 数据，同时写入友好错误提示。
- *
- * @param orca Worker 宿主 API。
- * @param requestedRange 可选统计周期，未传则使用设置中的默认周期。
- * @param signal 可选取消信号。
- * @returns 刷新后的最新快照。
+ * Fetch fresh Ollama Cloud balance and usage, persist the snapshot, and broadcast to the UI.
+ * Preserves previous balance/usage data when a transient network or auth error occurs.
  */
 async function refreshSnapshot(
   orca: OrcaWorkerApi,
   requestedRange?: UsageRange,
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  reportedUiLocale?: string
 ): Promise<OllamaUsageSnapshot> {
   const settings = await readSettings(orca)
+  const locale = await resolveWorkerLocale(orca, settings.language, reportedUiLocale)
   const range = requestedRange ? normalizeUsageRange(requestedRange) : settings.defaultRange
   const { apiKey, keySource } = await resolveApiKey(orca)
   const previous = await readStoredSnapshot(orca)
 
   if (!apiKey) {
-    const empty = createEmptySnapshot(range, false, 'none', null)
+    const empty = createEmptySnapshot(range, false, 'none', settings.language, null)
     await orca.storage.set(STORAGE_SNAPSHOT_KEY, toPlainJson(empty))
-    await publishSnapshot(orca, empty, settings.warningThresholdPercent)
+    await publishSnapshot(orca, empty, settings.warningThresholdPercent, locale)
     return empty
   }
 
   try {
     const [balance, usage] = await Promise.all([
-      fetchOllamaBalance(settings.apiBaseUrl, apiKey, signal, activeDeps.fetchFn),
-      fetchOllamaUsage(settings.apiBaseUrl, apiKey, range, signal, activeDeps.fetchFn)
+      fetchOllamaBalance(settings.apiBaseUrl, apiKey, signal, activeDeps.fetchFn, locale),
+      fetchOllamaUsage(settings.apiBaseUrl, apiKey, range, signal, activeDeps.fetchFn, locale)
     ])
 
     const next: OllamaUsageSnapshot = {
       range,
       hasKey: true,
       keySource,
+      language: settings.language,
       balance,
       usage,
       updatedAt: Date.now(),
       error: null
     }
     await orca.storage.set(STORAGE_SNAPSHOT_KEY, toPlainJson(next))
-    await publishSnapshot(orca, next, settings.warningThresholdPercent)
+    await publishSnapshot(orca, next, settings.warningThresholdPercent, locale)
     return next
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err)
@@ -232,22 +289,20 @@ async function refreshSnapshot(
       range,
       hasKey: true,
       keySource,
+      language: settings.language,
       balance: previous?.balance ?? null,
       usage: previous?.range === range ? (previous?.usage ?? null) : null,
       updatedAt: previous?.updatedAt ?? null,
       error: message
     }
     await orca.storage.set(STORAGE_SNAPSHOT_KEY, toPlainJson(fallback))
-    await publishSnapshot(orca, fallback, settings.warningThresholdPercent)
+    await publishSnapshot(orca, fallback, settings.warningThresholdPercent, locale)
     return fallback
   }
 }
 
 /**
- * 启动或重建后台定时轮询器，并确保使用 `unref()` 避免阻止测试进程退出。
- *
- * @param orca Worker 宿主 API。
- * @param refreshMinutes 轮询周期（分钟）。
+ * Start or reschedule background polling, calling `unref()` so tests can exit cleanly.
  */
 function schedulePolling(orca: OrcaWorkerApi, refreshMinutes: number): void {
   if (pollTimer) {
@@ -258,109 +313,143 @@ function schedulePolling(orca: OrcaWorkerApi, refreshMinutes: number): void {
   pollTimer = setInterval(() => {
     void refreshSnapshot(orca)
   }, intervalMs)
-  if (typeof pollTimer.unref === 'function') {
-    pollTimer.unref()
+  const maybeTimer = pollTimer as unknown as { unref?: () => void }
+  if (typeof maybeTimer.unref === 'function') {
+    maybeTimer.unref()
   }
 }
 
 /**
- * Orca Worker 启动入口：注册面板请求处理器、命令、配置变更监听及后台定时刷新。
- *
- * @param orca Orca 传入的 Worker 宿主 API。
+ * Orca worker activation entry point.
  */
 export default function activate(orca: OrcaWorkerApi): void {
-  // 1. 面板获取快照：有缓存且周期一致时秒回；若切换了周期或尚未拉取则实时请求
+  // 1. Panel requests current snapshot: return matching cache immediately or trigger a live fetch
   orca.panels.handle('usage.get', async (input, { signal }) => {
     const settings = await readSettings(orca)
+    const locale = await resolveWorkerLocale(orca, settings.language, input?.locale)
     const range = input?.range ? normalizeUsageRange(input.range) : settings.defaultRange
     const { apiKey, keySource } = await resolveApiKey(orca)
     const cached = await readStoredSnapshot(orca)
 
     if (!apiKey) {
-      const empty = createEmptySnapshot(range, false, 'none', null)
-      await publishSnapshot(orca, empty, settings.warningThresholdPercent)
+      const empty = createEmptySnapshot(range, false, 'none', settings.language, null)
+      await publishSnapshot(orca, empty, settings.warningThresholdPercent, locale)
       return empty
     }
 
     if (cached && cached.hasKey && cached.range === range && cached.balance && !cached.error) {
-      const synced: OllamaUsageSnapshot = { ...cached, keySource }
-      await publishSnapshot(orca, synced, settings.warningThresholdPercent)
+      const synced: OllamaUsageSnapshot = {
+        ...cached,
+        keySource,
+        language: settings.language
+      }
+      await publishSnapshot(orca, synced, settings.warningThresholdPercent, locale)
       return synced
     }
 
-    return refreshSnapshot(orca, range, signal)
+    return refreshSnapshot(orca, range, signal, input?.locale)
   })
 
-  // 2. 面板手动刷新或切换时间范围
+  // 2. Manual refresh or usage range change from the panel
   orca.panels.handle('usage.refresh', async (input, { signal }) => {
-    return refreshSnapshot(orca, input?.range, signal)
+    return refreshSnapshot(orca, input?.range, signal, input?.locale)
   })
 
-  // 3. 保存 API Key 到 Orca 加密密钥库并立即验证拉取
-  orca.panels.handle('key.save', async ({ apiKey }, { signal }) => {
+  // 3. Save API key to Orca's encrypted secret store and immediately verify
+  orca.panels.handle('key.save', async ({ apiKey, locale: uiLocale }, { signal }) => {
+    const settings = await readSettings(orca)
+    const locale = await resolveWorkerLocale(orca, settings.language, uiLocale)
     const cleaned = typeof apiKey === 'string' ? apiKey.trim() : ''
     if (!cleaned) {
-      throw new Error('请输入有效的 Ollama API Key')
+      throw new Error(getMessages(locale).errEmptyApiKey)
     }
     await orca.secrets.set(SECRET_KEY_NAME, cleaned)
     const cached = await readStoredSnapshot(orca)
-    return refreshSnapshot(orca, cached?.range, signal)
+    return refreshSnapshot(orca, cached?.range, signal, uiLocale)
   })
 
-  // 4. 清除已保存的加密 API Key
-  orca.panels.handle('key.clear', async () => {
+  // 4. Clear saved API key from Orca's encrypted secret store
+  orca.panels.handle('key.clear', async (input) => {
     await orca.secrets.delete(SECRET_KEY_NAME)
     const settings = await readSettings(orca)
+    const locale = await resolveWorkerLocale(orca, settings.language, input?.locale)
     const { apiKey, keySource } = await resolveApiKey(orca)
     if (apiKey) {
-      // 若环境变量仍存在 OLLAMA_API_KEY，则回退展示环境变量来源
-      return refreshSnapshot(orca, settings.defaultRange)
+      // Fall back to OLLAMA_API_KEY if present in the environment
+      return refreshSnapshot(orca, settings.defaultRange, undefined, input?.locale)
     }
-    const cleared = createEmptySnapshot(settings.defaultRange, false, keySource, null)
+    const cleared = createEmptySnapshot(settings.defaultRange, false, keySource, settings.language, null)
     await orca.storage.set(STORAGE_SNAPSHOT_KEY, toPlainJson(cleared))
-    await publishSnapshot(orca, cleared, settings.warningThresholdPercent)
+    await publishSnapshot(orca, cleared, settings.warningThresholdPercent, locale)
     return cleared
   })
 
-  // 5. 注册状态栏点击 / 命令面板触发命令
+  // 5. Status bar click & Command Palette commands
   orca.commands.register('ollama-usage.refresh', async () => {
+    const settings = await readSettings(orca)
+    const locale = await resolveWorkerLocale(orca, settings.language)
     const cached = await readStoredSnapshot(orca)
     const snapshot = await refreshSnapshot(orca, cached?.range)
-    const view = computeStatusBarView(snapshot)
+    const view = computeStatusBarView(snapshot, settings.warningThresholdPercent, Date.now(), locale)
     return view.text
   })
 
   orca.commands.register('ollama-usage.clearKey', async () => {
     await orca.secrets.delete(SECRET_KEY_NAME)
     const settings = await readSettings(orca)
-    const cleared = createEmptySnapshot(settings.defaultRange, false, 'none', null)
+    const locale = await resolveWorkerLocale(orca, settings.language)
+    const cleared = createEmptySnapshot(settings.defaultRange, false, 'none', settings.language, null)
     await orca.storage.set(STORAGE_SNAPSHOT_KEY, toPlainJson(cleared))
-    await publishSnapshot(orca, cleared, settings.warningThresholdPercent)
-    return '已清除保存的 Ollama API Key'
+    await publishSnapshot(orca, cleared, settings.warningThresholdPercent, locale)
+    return getMessages(locale).cmdClearedKey
   })
 
-  // 6. 监听用户在设置中修改刷新间隔、默认周期或告警阈值
+  // 6. React immediately when settings change (language, refresh interval, range, warning threshold)
   orca.settings.onDidChange(async () => {
     const settings = await readSettings(orca)
+    const locale = await resolveWorkerLocale(orca, settings.language)
     schedulePolling(orca, settings.refreshMinutes)
     const cached = await readStoredSnapshot(orca)
-    if (cached && cached.hasKey) {
-      await publishSnapshot(orca, cached, settings.warningThresholdPercent)
+    const { apiKey, keySource } = await resolveApiKey(orca)
+    if (cached && cached.hasKey && apiKey) {
+      const next: OllamaUsageSnapshot = {
+        ...cached,
+        keySource,
+        language: settings.language
+      }
+      await orca.storage.set(STORAGE_SNAPSHOT_KEY, toPlainJson(next))
+      await publishSnapshot(orca, next, settings.warningThresholdPercent, locale)
+    } else {
+      const empty = createEmptySnapshot(
+        cached?.range ?? settings.defaultRange,
+        Boolean(apiKey),
+        keySource,
+        settings.language,
+        null
+      )
+      await publishSnapshot(orca, empty, settings.warningThresholdPercent, locale)
     }
   })
 
-  // 7. 启动初始化：先用缓存刷新状态栏，若已有 Key 则触发一次异步拉取并开启后台轮询
+  // 7. Startup initialization: publish cached state immediately, then refresh and start polling
   void (async () => {
     const settings = await readSettings(orca)
+    const locale = await resolveWorkerLocale(orca, settings.language)
     const { apiKey, keySource } = await resolveApiKey(orca)
     const cached = await readStoredSnapshot(orca)
     if (cached && cached.hasKey && apiKey) {
-      await publishSnapshot(orca, { ...cached, keySource }, settings.warningThresholdPercent)
+      await publishSnapshot(
+        orca,
+        { ...cached, keySource, language: settings.language },
+        settings.warningThresholdPercent,
+        locale
+      )
     } else if (!apiKey) {
       await publishSnapshot(
         orca,
-        createEmptySnapshot(settings.defaultRange, false, 'none', null),
-        settings.warningThresholdPercent
+        createEmptySnapshot(settings.defaultRange, false, 'none', settings.language, null),
+        settings.warningThresholdPercent,
+        locale
       )
     }
 
@@ -372,7 +461,7 @@ export default function activate(orca: OrcaWorkerApi): void {
 }
 
 /**
- * Worker 停止前的资源清理钩子，确保停止后台轮询定时器。
+ * Clean up background polling timer before worker shutdown.
  */
 export function deactivate(): void {
   if (pollTimer) {

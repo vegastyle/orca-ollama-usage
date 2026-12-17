@@ -1,12 +1,13 @@
 /**
- * Worker 与 Ollama API 纯函数单元测试（使用注入的 mock fetch，不依赖真实网络）。
+ * Worker, i18n, and Ollama API unit tests (using injected mock fetch, zero live network calls).
  */
 import { assert, mockHost, mountWorker, test } from 'orca/testing'
-import { computeStatusBarView, formatTokens, formatUsd, type FetchLike } from './ollama'
+import { resolveLocale } from './i18n'
+import { computeStatusBarView, formatTimeUntil, formatTokens, formatUsd, type FetchLike } from './ollama'
 import type { OllamaUsageSnapshot } from './protocol'
 import * as main from './worker'
 
-/** 构造返回指定 JSON 负载的 mock fetch 函数。 */
+/** Build a mock `fetch` responder matching URL substrings to static JSON payloads. */
 function createMockFetch(routes: Record<string, { status?: number; body: unknown }>): FetchLike {
   return async (url) => {
     const match = Object.entries(routes).find(([pattern]) => url.includes(pattern))
@@ -31,10 +32,11 @@ function createMockFetch(routes: Record<string, { status?: number; body: unknown
   }
 }
 
-test('未配置 API Key 时状态栏显示温和引导且不触发外网请求', async () => {
+test('without API key, worker shows localized onboarding status bar item without network requests', async () => {
   let called = false
   main.setWorkerRuntimeDeps({
     getEnvKey: () => undefined,
+    getSystemLocale: () => 'en-US',
     fetchFn: async () => {
       called = true
       throw new Error('should not fetch without key')
@@ -45,7 +47,7 @@ test('未配置 API Key 时状态栏显示温和引导且不触发外网请求',
     results: { 'statusBar.update': { ok: true } }
   })
   const worker = await mountWorker(main, { host })
-  const snap = await worker.request('usage.get')
+  const snap = await worker.request('usage.get', { locale: 'en-US' })
 
   assert.equal(called, false)
   assert.equal(snap.hasKey, false)
@@ -53,13 +55,22 @@ test('未配置 API Key 时状态栏显示温和引导且不触发外网请求',
   assert.equal(snap.balance, null)
   assert.deepEqual(worker.refusals, [])
 
+  const statusUpdates = host.callsOf('statusBar.update') as { text: string }[]
+  assert.equal(statusUpdates[statusUpdates.length - 1]?.text, 'Ollama: No Key')
+
+  // Reporting a Chinese UI locale switches the status bar in auto mode
+  await worker.request('usage.get', { locale: 'zh-CN' })
+  const zhUpdates = host.callsOf('statusBar.update') as { text: string }[]
+  assert.equal(zhUpdates[zhUpdates.length - 1]?.text, 'Ollama 未配置 Key')
+
   await worker.deactivate()
   main.setWorkerRuntimeDeps()
 })
 
-test('保存 API Key 后拉取新版金额套餐并更新状态栏与缓存', async () => {
+test('saving API key fetches credit-pool plan, updates status bar & cache, and clears cleanly', async () => {
   main.setWorkerRuntimeDeps({
     getEnvKey: () => undefined,
+    getSystemLocale: () => 'en-US',
     fetchFn: createMockFetch({
       '/api/balance': {
         body: {
@@ -92,7 +103,7 @@ test('保存 API Key 后拉取新版金额套餐并更新状态栏与缓存', as
     results: { 'statusBar.update': { ok: true } }
   })
   const worker = await mountWorker(main, { host })
-  const snap = await worker.request('key.save', { apiKey: 'test-ollama-key' })
+  const snap = await worker.request('key.save', { apiKey: 'test-ollama-key', locale: 'en-US' })
 
   assert.equal(snap.hasKey, true)
   assert.equal(snap.keySource, 'secret')
@@ -102,17 +113,17 @@ test('保存 API Key 后拉取新版金额套餐并更新状态栏与缓存', as
   assert.equal(host.data().secrets[main.SECRET_KEY_NAME], 'test-ollama-key')
   assert.ok(worker.posts.some((p) => p.event === 'usage.updated'))
 
-  // 验证清除 Key 后回到未配置状态
-  const cleared = await worker.request('key.clear')
-  assert.equal(cleared.hasKey, false)
-  assert.equal(cleared.keySource, 'none')
+  // Clear key command returns localized message
+  const msg = await worker.command('ollama-usage.clearKey')
+  assert.equal(msg, 'Cleared saved Ollama API key')
   assert.equal(host.data().secrets[main.SECRET_KEY_NAME], undefined)
 
   await worker.deactivate()
   main.setWorkerRuntimeDeps()
 })
 
-test('computeStatusBarView 正确处理旧版百分比套餐、低额度告警与鉴权失败', () => {
+test('computeStatusBarView and formatters support both English and Chinese locales', () => {
+  const nowMs = Date.parse('2026-12-09T09:00:00Z')
   const legacy: OllamaUsageSnapshot = {
     range: '24h',
     hasKey: true,
@@ -127,9 +138,16 @@ test('computeStatusBarView 正确处理旧版百分比套餐、低额度告警�
     updatedAt: 1796808600000,
     error: null
   }
-  const view = computeStatusBarView(legacy, 20, Date.parse('2026-12-09T09:00:00Z'))
-  assert.equal(view.text, 'Ollama 5h 78% · 周 15%')
-  assert.equal(view.tone, 'warning')
+
+  const enView = computeStatusBarView(legacy, 20, nowMs, 'en')
+  assert.equal(enView.text, 'Ollama 5h 78% · Wk 15%')
+  assert.equal(enView.tone, 'warning')
+  assert.match(enView.tooltip, /Session resets: in 3h/)
+
+  const zhView = computeStatusBarView(legacy, 20, nowMs, 'zh')
+  assert.equal(zhView.text, 'Ollama 5h 78% · 周 15%')
+  assert.equal(zhView.tone, 'warning')
+  assert.match(zhView.tooltip, /会话重置：3小时后/)
 
   const authFail: OllamaUsageSnapshot = {
     range: '24h',
@@ -138,11 +156,17 @@ test('computeStatusBarView 正确处理旧版百分比套餐、低额度告警�
     balance: null,
     usage: null,
     updatedAt: null,
-    error: 'API Key 无效或无权限（HTTP 401）'
+    error: 'Invalid or unauthorized API key (HTTP 401)'
   }
-  const failView = computeStatusBarView(authFail, 20)
-  assert.equal(failView.text, 'Ollama 拉取失败')
-  assert.equal(failView.tone, 'danger')
+  assert.equal(computeStatusBarView(authFail, 20, nowMs, 'en').text, 'Ollama: Fetch Failed')
+  assert.equal(computeStatusBarView(authFail, 20, nowMs, 'zh').text, 'Ollama 拉取失败')
+
+  assert.equal(resolveLocale('auto', 'en-US'), 'en')
+  assert.equal(resolveLocale('auto', 'zh-CN'), 'zh')
+  assert.equal(resolveLocale('en', 'zh-CN'), 'en')
+  assert.equal(resolveLocale('zh', 'en-US'), 'zh')
+  assert.equal(formatTimeUntil('2026-12-09T10:25:00Z', nowMs, 'en'), 'in 1h 25m')
+  assert.equal(formatTimeUntil('2026-12-09T10:25:00Z', nowMs, 'zh'), '1小时25分钟后')
 
   assert.equal(formatUsd(0.0045), '$0.0045')
   assert.equal(formatUsd(72.5), '$72.50')
